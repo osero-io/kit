@@ -32,13 +32,16 @@ listed here rather than hidden.
 The ethers and viem adapters check the active chain before estimating each step and again before
 submitting it. A mismatch stops that step with `ChainMismatchError`. If the chain changes between
 steps, `execution.completed` retains earlier confirmations for `executionResumeStateFromError`.
-A failed chain read returns `RpcError` and also stops the step.
+If a chain read fails during a step, the adapter returns `RpcError` with the same resumable
+`execution` context. If the estimate and the subsequent chain read both fail, the adapter keeps the
+original `SimulationError`. A confirmed chain mismatch takes precedence over an estimate failure.
 
 - **ethers** resolves the account with `signer.getAddress()`. Preflight calls `getNetwork()` to
   respect fixed networks. For JSON-RPC providers the adapter reads `eth_chainId` directly, including
   with `new BrowserProvider(wallet, 'any')`. On other providers it calls `getNetwork()` twice so
-  the first read can refresh the network. It passes the step's `chainId` to both `estimateGas` and
-  `sendTransaction`.
+  the first read can refresh the network. A fixed provider that throws `NETWORK_ERROR` during a
+  chain check produces `RpcError`. A static provider's configured chain must also match the plan.
+  The adapter passes the step's `chainId` to both `estimateGas` and `sendTransaction`.
 - **viem** validates `walletClient.account` and `walletClient.chain`, reads the active chain with
   `getChainId`, and passes the configured chain to `sendTransaction`. The adapter preserves the
   chain's transaction formatter and adds `chainId` to the formatted estimate and wallet requests.

@@ -218,6 +218,20 @@ describe('ethers stage behavior', () => {
     if (signingResult.isErr()) expect(signingResult.error.code).toBe('SIGNING_FAILED');
   });
 
+  it('preserves an estimate failure when the following chain read also fails', async () => {
+    const state = makeHarness();
+    const failure = new Error('estimate reverted');
+    state.estimateGas.mockImplementation(async () => {
+      state.getNetwork.mockRejectedValue(new Error('offline'));
+      throw failure;
+    });
+
+    const result = await sendWith(state.signer, singlePlan());
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ code: 'SIMULATION_FAILED', cause: failure });
+    expect(state.sendTransaction).not.toHaveBeenCalled();
+  });
+
   it('fails closed when the chain cannot be read after estimating a later step', async () => {
     const state = makeHarness();
     state.estimateGas.mockResolvedValueOnce(100n).mockImplementationOnce(async () => {

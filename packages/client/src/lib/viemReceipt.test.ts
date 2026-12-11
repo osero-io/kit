@@ -11,13 +11,18 @@ import {
   type Hex,
   type PublicClient,
 } from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { waitForTransactionReceipt } from 'viem/actions';
 import { base } from 'viem/chains';
 
 import { sendWith as sendWithPrivy } from '../privy.js';
 import { sendWith } from '../viem.js';
 import { ConfirmationError } from './errors.js';
-import { createExecutionPlan, createTransactionRequest } from './plan.js';
+import {
+  createExecutionPlan,
+  createTransactionRequest,
+  executionResumeStateFromError,
+} from './plan.js';
 import { waitForViemReceipt, type SubmittedTransaction } from './viemReceipt.js';
 
 /**
@@ -435,6 +440,69 @@ function walletClient(replacement: Mined) {
     }),
   };
 }
+
+it('estimates directly on the bound chain for a local wallet with public actions', async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const estimated: unknown[] = [];
+  const calls: string[] = [];
+  const wallet = createWalletClient({
+    account,
+    chain: base,
+    transport: custom(
+      {
+        async request({ method, params }) {
+          calls.push(method);
+          if (method === 'eth_chainId') return estimated.length ? '0x1' : numberToHex(base.id);
+          if (method === 'eth_estimateGas') {
+            estimated.push(params[0]);
+            return '0x5208';
+          }
+          throw new Error(`Unexpected RPC ${method}`);
+        },
+      },
+      { retryCount: 0 },
+    ),
+  }).extend(publicActions);
+  const localPlan = createExecutionPlan({
+    steps: [{ ...plan().steps[0]!, from: account.address }],
+  })._unsafeUnwrap();
+
+  const result = await sendWith(wallet, localPlan);
+
+  expect(result._unsafeUnwrapErr()).toMatchObject({ code: 'CHAIN_MISMATCH' });
+  expect(estimated).toMatchObject([{ chainId: numberToHex(base.id), from: account.address }]);
+  expect(calls).toEqual(['eth_chainId', 'eth_estimateGas', 'eth_chainId']);
+});
+
+it('preserves the preflight stage if viem cannot read the chain before submission', async () => {
+  const { wallet, node } = walletClient(REPRICED);
+  const getChainId = vi.fn<() => Promise<number>>().mockRejectedValue(new Error('offline'));
+
+  const result = await sendWith({ ...wallet, getChainId }, plan().single);
+
+  expect(result._unsafeUnwrapErr()).toMatchObject({
+    code: 'RPC_REQUEST_FAILED',
+    execution: { stage: 'preflight' },
+  });
+  expect(node.sent).toHaveLength(0);
+});
+
+it("reports a switch at viem's own check before submission as resumable", async () => {
+  const { wallet, node } = walletClient(REPRICED);
+  const valuePlan = plan().single;
+  // viem calls the client's getChainId action immediately before a wallet send.
+  const result = await sendWith({ ...wallet, getChainId: async () => 1 }, valuePlan);
+
+  const error = result._unsafeUnwrapErr();
+  expect(error).toMatchObject({
+    code: 'CHAIN_MISMATCH',
+    expectedChainId: base.id,
+    actualChainId: 1,
+    execution: { stage: 'preflight' },
+  });
+  expect(executionResumeStateFromError(valuePlan, error).isOk()).toBe(true);
+  expect(node.sent).toHaveLength(0);
+});
 
 function formatWithCustomField(args: Parameters<typeof formatTransactionRequest>[0]) {
   return { ...formatTransactionRequest(args), customField: 'preserved' };

@@ -11,7 +11,7 @@ import {
   type ExecutionStage,
 } from './errors.js';
 import { resumeExecutionPlan } from './plan.js';
-import { err, ok, ResultAsync, type Result } from './result.js';
+import { err, fromAsyncThrowable, ok, ResultAsync, type Result } from './result.js';
 import type {
   ConfirmationOptions,
   ConfirmedTransaction,
@@ -46,6 +46,23 @@ export type SingleTxExecutor = (
   context: SingleTransactionContext,
 ) => ResultAsync<SingleTransactionResult, SendWithError>;
 
+export function checkStepChain(
+  expected: number,
+  context: SingleTransactionContext,
+  readChainId: () => Promise<number>,
+): ResultAsync<number, ChainMismatchError | RpcError> {
+  const read = fromAsyncThrowable(readChainId, (cause) =>
+    Object.assign(RpcError.from({ cause, operation: 'getChainId', chainId: expected }), {
+      execution: context.failure('preflight'),
+    }),
+  );
+  return read().andThen((actual) =>
+    actual === expected
+      ? ok(actual)
+      : err(new ChainMismatchError(expected, actual, context.failure('preflight'))),
+  );
+}
+
 /** Check the active chain after progress callbacks and again after the estimate. */
 export function estimateStepGas(
   request: TransactionRequest,
@@ -54,27 +71,17 @@ export function estimateStepGas(
   readChainId: () => Promise<number>,
   estimateGas: () => Promise<bigint>,
 ): ResultAsync<bigint, SendWithError> {
-  const checkChain = () =>
-    ResultAsync.fromPromise(readChainId(), (cause) =>
-      Object.assign(RpcError.from({ cause, operation: 'getChainId', chainId: request.chainId }), {
-        execution: context.failure('preflight'),
-      }),
-    ).andThen((actual) =>
-      actual === request.chainId
-        ? ok(undefined)
-        : err(new ChainMismatchError(request.chainId, actual, context.failure('preflight'))),
-    );
-
   const estimate = async (): Promise<Result<bigint, SendWithError>> => {
-    const before = await checkChain();
+    const before = await checkStepChain(request.chainId, context, readChainId);
     if (before.isErr()) return err(before.error);
     const gas = await ResultAsync.fromPromise(estimateGas(), (cause) =>
       SimulationError.from(cause, context.failure('simulation')),
     );
     // Some nodes reject the estimate itself when the chain changes.
-    const after = await checkChain();
-    if (after.isErr()) return err(after.error);
+    const after = await checkStepChain(request.chainId, context, readChainId);
+    if (after.isErr() && after.error instanceof ChainMismatchError) return err(after.error);
     if (gas.isErr()) return err(gas.error);
+    if (after.isErr()) return err(after.error);
     const numerator = gas.value * BigInt(10_000 + gasBufferBps);
     return ok((numerator + 9_999n) / 10_000n);
   };

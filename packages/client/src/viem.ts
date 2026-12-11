@@ -16,6 +16,7 @@ import {
 } from 'viem/actions';
 
 import {
+  checkStepChain,
   estimateStepGas,
   preflightExecutorCapabilities,
   runExecutionPlan,
@@ -142,7 +143,9 @@ function sendSingleTransaction(
     () => getChainId(walletClient),
     () =>
       estimateGasWithViem(walletClient, {
-        account: walletClient.account,
+        // A local account triggers nested preparation on the original client.
+        // Only the sender address is needed for the bound estimate.
+        account: walletClient.account.address,
         to: request.to,
         data: request.data,
         value: request.value,
@@ -151,8 +154,24 @@ function sendSingleTransaction(
     .andThen((gas) => {
       const expiry = checkExecutionPlanExpiry(plan, context.failure('preflight'));
       if (expiry.isErr()) return errAsync(expiry.error);
+      // viem wraps failures of its final chain check as transaction errors.
+      // Only a failure from this read proves the send never started.
+      let chainFailure: SendWithError | undefined;
+      const client = {
+        ...walletClient,
+        async getChainId() {
+          const checked = await checkStepChain(request.chainId, context, () =>
+            walletClient.getChainId(),
+          );
+          if (checked.isErr()) {
+            chainFailure = checked.error;
+            throw chainFailure;
+          }
+          return checked.value;
+        },
+      };
       return ResultAsync.fromPromise(
-        sendTransactionWithViem(walletClient, {
+        sendTransactionWithViem(client, {
           account: walletClient.account,
           chain: walletClient.chain,
           to: request.to,
@@ -160,7 +179,7 @@ function sendSingleTransaction(
           value: request.value,
           gas,
         }),
-        (cause) => mapSendError(cause, context),
+        (cause) => chainFailure ?? mapSendError(cause, context),
       );
     })
     .andThen((submittedHash) => {

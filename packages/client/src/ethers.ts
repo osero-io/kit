@@ -94,13 +94,18 @@ function resolveOptions(
   return ok({ ...options, confirmations: confirmations.value, gasBufferBps });
 }
 
-async function activeChainId(provider: Provider, stage: 'preflight' | 'step'): Promise<number> {
+async function activeChainId(provider: Provider, preflightChainId?: number): Promise<number> {
   // In 'any' mode getNetwork() can return the previous network while updating
   // its cache. Read the RPC directly when available.
   if ('send' in provider && typeof provider.send === 'function') {
-    // Still let ethers enforce a fixed network at preflight.
-    if (stage === 'preflight') await provider.getNetwork();
-    return getNumber(await provider.send('eth_chainId', []));
+    const network = preflightChainId === undefined ? undefined : await provider.getNetwork();
+    const active = getNumber(await provider.send('eth_chainId', []));
+    if (network && active === preflightChainId && network.chainId !== BigInt(active)) {
+      // A switchable provider will have refreshed. A static provider must
+      // independently agree with the plan even when the RPC matches.
+      return getNumber((await provider.getNetwork()).chainId);
+    }
+    return active;
   }
   // A non-RPC provider exposes only getNetwork(). Let it refresh first.
   await provider.getNetwork();
@@ -126,7 +131,7 @@ function sendSingleTransaction(
     request,
     context,
     options.gasBufferBps,
-    () => activeChainId(signer.provider!, 'step'),
+    () => activeChainId(signer.provider!),
     () => signer.estimateGas(transaction),
   )
     .andThen((gasLimit) => {
@@ -308,7 +313,7 @@ function executePlan(
         (cause) =>
           new ConfigurationError('Could not resolve ethers signer account', 'signer', { cause }),
       ),
-      ResultAsync.fromPromise(activeChainId(signer.provider!, 'preflight'), (cause) =>
+      ResultAsync.fromPromise(activeChainId(signer.provider!, plan.steps[0]?.chainId), (cause) =>
         RpcError.from({
           cause,
           operation: 'getChainId',

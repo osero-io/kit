@@ -14,7 +14,10 @@ const HASH = `0x${'ab'.repeat(32)}`;
 
 // Keep ethers' network detection, request formatting and signing real. Only the
 // transport and the lookup of the confirmed transaction are local fixtures.
-async function setup(kind: 'JsonRpcSigner' | 'Wallet', network: 'any' | 1 = 'any') {
+async function setup(
+  kind: 'JsonRpcSigner' | 'Wallet',
+  network: 'any' | 'fixed' | 'static' = 'any',
+) {
   const key = Wallet.createRandom();
   let chainId = '0x1';
   const switchChain = () => {
@@ -43,7 +46,8 @@ async function setup(kind: 'JsonRpcSigner' | 'Wallet', network: 'any' | 1 = 'any
         }
       },
     },
-    network,
+    network === 'any' ? 'any' : 1,
+    { staticNetwork: network === 'static' },
   );
   onTestFinished(() => provider.destroy());
   const signer =
@@ -146,16 +150,26 @@ describe.each(['JsonRpcSigner', 'Wallet'] as const)('%s with a switchable provid
   });
 });
 
-it('respects a fixed provider even if the plan matches the newly selected chain', async () => {
-  const { signer, plan, switchChain, estimate, send } = await setup('JsonRpcSigner', 1);
-  const switchedPlan = createExecutionPlan({
-    steps: [{ ...plan.steps[0]!, chainId: 8453 }],
-  })._unsafeUnwrap();
-  switchChain();
+it.each(['fixed', 'static', 'any'] as const)(
+  'checks a plan for the newly selected chain with a %s provider',
+  async (network) => {
+    const { signer, plan, switchChain, estimate, send } = await setup('JsonRpcSigner', network);
+    const switchedPlan = createExecutionPlan({
+      steps: [{ ...plan.steps[0]!, chainId: 8453 }],
+    })._unsafeUnwrap();
+    switchChain();
 
-  const result = await sendWith(signer, switchedPlan);
+    const result = await sendWith(signer, switchedPlan);
 
-  expect(result._unsafeUnwrapErr()).toMatchObject({ code: 'RPC_REQUEST_FAILED' });
-  expect(estimate).not.toHaveBeenCalled();
-  expect(send).not.toHaveBeenCalled();
-});
+    if (network === 'any') {
+      expect(result.isOk()).toBe(true);
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ chainId: 8453 }));
+      return;
+    }
+    expect(result._unsafeUnwrapErr()).toMatchObject({
+      code: network === 'fixed' ? 'RPC_REQUEST_FAILED' : 'CHAIN_MISMATCH',
+    });
+    expect(estimate).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  },
+);
