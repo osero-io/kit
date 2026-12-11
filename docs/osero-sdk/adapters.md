@@ -27,6 +27,35 @@ listed here rather than hidden.
    is still confirmed. The plan then stops before the next broadcast and returns
    `ProgressCallbackError` at stage `progress`.
 
+## Chain checks
+
+The ethers and viem adapters check the active chain before estimating each step and again before
+submitting it. A mismatch stops that step with `ChainMismatchError`. If the chain changes between
+steps, `execution.completed` retains earlier confirmations for `executionResumeStateFromError`.
+If a chain read fails during a step, the adapter returns `RpcError` with the same resumable
+`execution` context. If the estimate and the subsequent chain read both fail, the adapter keeps the
+original `SimulationError`. A confirmed chain mismatch takes precedence over an estimate failure.
+
+- **ethers** resolves the account with `signer.getAddress()`. Preflight calls `getNetwork()` to
+  respect fixed networks. For JSON-RPC providers the adapter reads `eth_chainId` directly, including
+  with `new BrowserProvider(wallet, 'any')`. On other providers it calls `getNetwork()` twice so
+  the first read can refresh the network. A fixed provider that throws `NETWORK_ERROR` during a
+  chain check produces `RpcError`. A static provider's configured chain must also match the plan.
+  The adapter passes the step's `chainId` to both `estimateGas` and `sendTransaction`.
+- **viem** validates `walletClient.account` and `walletClient.chain`, reads the active chain with
+  `getChainId`, and passes the configured chain to `sendTransaction`. The adapter preserves the
+  chain's transaction formatter and adds `chainId` to the formatted estimate and wallet requests.
+- **Privy** binds `wallet.address` and the required `chainId` option to the plan. Each Wallet API
+  request specifies both `caip2` and `transaction.chain_id`.
+- **EIP-5792** validates the configured account and chain and names the target chain explicitly in
+  `wallet_sendCalls`. The wallet can handle a batch on that chain regardless of its selected
+  network. Sequential fallback uses the viem checks above.
+
+A chain read and the following wallet request are separate operations. Use a provider that reports
+the active chain accurately and a wallet that enforces the requested chain while handling the
+request. If the wallet rejects a request after the last check, the adapter reports the failure at
+the corresponding stage.
+
 ## Gas estimation and buffer
 
 | Adapter  | Estimation                                                               | Buffer                                                                      |
@@ -112,15 +141,11 @@ transaction hash exists, and `execution.completed` lists the steps confirmed bef
 | Wallet client without account or chain (viem, EIP-5792)              | `ConfigurationError`                        |
 | Signer without a provider, or signer address unavailable (ethers)    | `ConfigurationError`                        |
 | Missing options, receipt client, or transport (Privy)                | `ConfigurationError`                        |
-| `provider.getNetwork()` failed (ethers)                              | `RpcError`                                  |
+| Chain read failed (ethers)                                           | `RpcError`                                  |
 | Executor account differs from the plan's `from`                      | `AccountMismatchError`                      |
 | Executor chain differs from the plan's chain                         | `ChainMismatchError`                        |
 | Plan requires atomic batch, permit, sponsorship, or chain transition | `UnsupportedCapabilityError`                |
 | A resume proof is not a successful matching receipt                  | `ConfirmationError` at stage `confirmation` |
-
-The viem and EIP-5792 adapters bind to `walletClient.account` and `walletClient.chain`. The ethers
-adapter resolves the account from `signer.getAddress()` and the chain from `provider.getNetwork()`.
-The Privy adapter binds to `wallet.address` and the required `chainId` option.
 
 ### Per step
 

@@ -260,7 +260,9 @@ const result = await execute(prepared.value.plan);
 
 Before transaction 1, every adapter validates the complete plan, connected account, current chain, deterministic options, executor capabilities, and any supplied resume proof. A malformed later step causes zero broadcasts.
 
-The viem and ethers executors perform a fresh gas estimate and apply a bounded buffer. Hosted/local `estimatedGas` remains advisory and never becomes an automatic hard gas limit.
+The viem and ethers executors check the active chain before each gas estimate and again before submission. If the chain differs from the plan, `sendWith` returns `ChainMismatchError` without sending that step. Earlier confirmations remain available through `executionResumeStateFromError`.
+
+Both executors perform a fresh gas estimate and apply a bounded buffer. Hosted/local `estimatedGas` remains advisory and never becomes an automatic hard gas limit.
 
 Gas buffers, confirmation and timeout defaults, replacement handling, and the error each stage returns differ slightly between adapters. They are specified in the [adapter behaviour contract](../../docs/osero-sdk/adapters.md). Two defaults to know: the ethers adapter waits for a receipt without a timeout unless you pass `confirmationTimeoutMs`, and a transaction that was cancelled or replaced by a different transaction fails the step in every adapter.
 
@@ -275,7 +277,9 @@ const result = await sendWith(signer, prepared.value.plan, {
 });
 ```
 
-The signer must already be attached to the plan chain. The adapter does not switch networks. Repriced replacement transactions preserve both the submitted hash and effective replacement hash in `ConfirmedTransaction`; a cancelled or otherwise replaced transaction returns `ConfirmationError` at stage `replacement`.
+Connect the signer to the plan's chain before calling `sendWith`. The adapter never switches networks. It reads `eth_chainId` directly on JSON-RPC providers, including `BrowserProvider` in `'any'` mode, and includes the plan's `chainId` in both `estimateGas` and `sendTransaction`. Use a wallet that enforces this field if the network changes while a request is pending.
+
+Repriced replacements preserve both hashes in `ConfirmedTransaction`. A cancelled or otherwise replaced transaction returns `ConfirmationError` at stage `replacement`.
 
 ## Execute with Privy
 

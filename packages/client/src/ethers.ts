@@ -1,6 +1,14 @@
-import { isError, type Signer, type TransactionReceipt, type TransactionResponse } from 'ethers';
+import {
+  getNumber,
+  isError,
+  type Provider,
+  type Signer,
+  type TransactionReceipt,
+  type TransactionResponse,
+} from 'ethers';
 
 import {
+  estimateStepGas,
   preflightExecutorCapabilities,
   runExecutionPlan,
   toCompletedExecutionStep,
@@ -15,7 +23,6 @@ import {
   ConfirmationError,
   RpcError,
   SigningError,
-  SimulationError,
   TransactionError,
   ValidationError,
 } from './lib/errors.js';
@@ -87,6 +94,24 @@ function resolveOptions(
   return ok({ ...options, confirmations: confirmations.value, gasBufferBps });
 }
 
+async function activeChainId(provider: Provider, preflightChainId?: number): Promise<number> {
+  // In 'any' mode getNetwork() can return the previous network while updating
+  // its cache. Read the RPC directly when available.
+  if ('send' in provider && typeof provider.send === 'function') {
+    const network = preflightChainId === undefined ? undefined : await provider.getNetwork();
+    const active = getNumber(await provider.send('eth_chainId', []));
+    if (network && active === preflightChainId && network.chainId !== BigInt(active)) {
+      // A switchable provider will have refreshed. A static provider must
+      // independently agree with the plan even when the RPC matches.
+      return getNumber((await provider.getNetwork()).chainId);
+    }
+    return active;
+  }
+  // A non-RPC provider exposes only getNetwork(). Let it refresh first.
+  await provider.getNetwork();
+  return getNumber((await provider.getNetwork()).chainId);
+}
+
 function sendSingleTransaction(
   signer: Signer,
   plan: ExecutionPlan,
@@ -99,15 +124,16 @@ function sendSingleTransaction(
     data: request.data,
     value: request.value,
     from: request.from,
+    chainId: request.chainId,
   };
 
-  return ResultAsync.fromPromise(signer.estimateGas(transaction), (cause) =>
-    SimulationError.from(cause, context.failure('simulation')),
+  return estimateStepGas(
+    request,
+    context,
+    options.gasBufferBps,
+    () => activeChainId(signer.provider!),
+    () => signer.estimateGas(transaction),
   )
-    .map((gas) => {
-      const numerator = gas * BigInt(10_000 + options.gasBufferBps);
-      return (numerator + 9_999n) / 10_000n;
-    })
     .andThen((gasLimit) => {
       const expiry = checkExecutionPlanExpiry(plan, context.failure('preflight'));
       if (expiry.isErr()) return errAsync(expiry.error);
@@ -281,24 +307,23 @@ function executePlan(
   }
 
   const preflight = async (): Promise<Result<ExecutionPlan, SendWithError>> => {
-    const [account, network] = await Promise.all([
+    const [account, chainId] = await Promise.all([
       ResultAsync.fromPromise(
         signer.getAddress(),
         (cause) =>
           new ConfigurationError('Could not resolve ethers signer account', 'signer', { cause }),
       ),
-      ResultAsync.fromPromise(signer.provider!.getNetwork(), (cause) =>
+      ResultAsync.fromPromise(activeChainId(signer.provider!, plan.steps[0]?.chainId), (cause) =>
         RpcError.from({
           cause,
-          operation: 'getNetwork',
+          operation: 'getChainId',
           chainId: plan.steps[0]?.chainId ?? 0,
         }),
       ),
     ]);
     if (account.isErr()) return err(account.error);
-    if (network.isErr()) return err(network.error as SendWithError);
-    const chainId = Number(network.value.chainId);
-    const binding = validateExecutorBinding(plan, account.value as `0x${string}`, chainId);
+    if (chainId.isErr()) return err(chainId.error);
+    const binding = validateExecutorBinding(plan, account.value as `0x${string}`, chainId.value);
     if (binding.isErr()) return err(binding.error);
     const capability = preflightExecutorCapabilities(binding.value, ETHERS_EXECUTOR_CAPABILITIES);
     if (capability.isErr()) return err(capability.error);
