@@ -10,7 +10,7 @@ import {
 } from 'viem';
 import { getBlock, waitForTransactionReceipt, watchBlockNumber } from 'viem/actions';
 
-import { matchesCall, verifyResume } from './adapters.js';
+import { decodeRpcResumeEvidence, matchesCall, verifyResume } from './adapters.js';
 import { ConfirmationError, type ExecutionFailureContext } from './errors.js';
 import type { ExecutionPlan, ExecutionResumeState } from './types.js';
 
@@ -75,13 +75,6 @@ function observeBlockTransactions(
 
 type ClientLike = Client<Transport, Chain | undefined>;
 
-function rpcQuantity(value: unknown): bigint {
-  if (typeof value !== 'string' || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value)) {
-    throw new TypeError('Expected a hex RPC quantity in the resume proof');
-  }
-  return BigInt(value);
-}
-
 export function verifyViemResume(
   client: ClientLike,
   plan: ExecutionPlan,
@@ -93,25 +86,7 @@ export function verifyViemResume(
       client.request({ method: 'eth_getTransactionByHash', params: [hash] }),
       client.request({ method: 'eth_getTransactionReceipt', params: [hash] }),
     ]);
-    if (transaction === null || receipt === null) return null;
-    return {
-      transaction: {
-        hash: transaction.hash,
-        blockHash: transaction.blockHash,
-        blockNumber: rpcQuantity(transaction.blockNumber),
-        chainId: rpcQuantity(transaction.chainId),
-        from: transaction.from,
-        to: transaction.to,
-        input: transaction.input,
-        value: rpcQuantity(transaction.value),
-      },
-      receipt: {
-        success: receipt.status === '0x1',
-        hash: receipt.transactionHash,
-        blockHash: receipt.blockHash,
-        blockNumber: rpcQuantity(receipt.blockNumber),
-      },
-    };
+    return decodeRpcResumeEvidence(transaction, receipt);
   });
 }
 

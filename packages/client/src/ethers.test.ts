@@ -1,10 +1,17 @@
-import { makeError, type Signer, type TransactionReceipt, type TransactionResponse } from 'ethers';
+import {
+  BrowserProvider,
+  makeError,
+  type Signer,
+  type TransactionReceipt,
+  type TransactionResponse,
+} from 'ethers';
 import { type Mock, vi } from 'vitest';
 
 import { sendWith } from './ethers.js';
 import {
   defineAdapterContract,
   mockResumeTransaction,
+  singleTransactionResultForPlan,
   TEST_DESTINATION_TRANSACTION_HASH,
   mockFn,
   type AdapterContractFactory,
@@ -224,6 +231,71 @@ function twoStepPlan() {
   if (valuePlan.isErr()) throw valuePlan.error;
   return valuePlan.value;
 }
+
+describe('ethers JSON-RPC resume', () => {
+  it.each([
+    ['valid', '0x0', '0x1'],
+    ['whitespace value', ' ', '0x1'],
+    ['decimal status', '0x0', '1'],
+  ] as const)('checks raw fields before provider conversion (%s)', async (kind, value, status) => {
+    const plan = kind === 'valid' ? singlePlan() : twoStepPlan();
+    const { transactions: confirmed } = singleTransactionResultForPlan(plan, hash(1));
+    const mined = {
+      from: ACCOUNT,
+      to: TARGET,
+      blockHash: hash(10),
+      blockNumber: '0x7b',
+      transactionIndex: '0x0',
+      type: '0x2',
+    };
+    const provider = new BrowserProvider({
+      async request({ method }) {
+        if (method === 'eth_chainId') return '0x2105';
+        if (method === 'eth_getTransactionByHash') {
+          return {
+            ...mined,
+            hash: hash(1),
+            value,
+            input: '0x1234',
+            nonce: '0x7',
+            chainId: '0x2105',
+            gas: '0x5208',
+            gasPrice: '0x1',
+            v: '0x0',
+            r: '0x1',
+            s: '0x1',
+          };
+        }
+        if (method === 'eth_getTransactionReceipt') {
+          return {
+            ...mined,
+            transactionHash: hash(1),
+            status,
+            logs: [],
+            gasUsed: '0x5208',
+            cumulativeGasUsed: '0x5208',
+            effectiveGasPrice: '0x1',
+          };
+        }
+        throw new Error('unexpected RPC');
+      },
+    });
+    const state = makeHarness();
+    const signer = { ...state.signer, provider } as Signer;
+    try {
+      const result = await sendWith(signer, plan, { resume: { planId: plan.id, confirmed } });
+      if (kind === 'valid') {
+        expect(result.isOk() && result.value.txHash).toBe(hash(1));
+      } else {
+        expect(result.isErr() && result.error).toBeInstanceOf(ConfirmationError);
+      }
+      expect(state.estimateGas).not.toHaveBeenCalled();
+      expect(state.sendTransaction).not.toHaveBeenCalled();
+    } finally {
+      provider.destroy();
+    }
+  });
+});
 
 describe('ethers stage behavior', () => {
   afterEach(() => vi.useRealTimers());

@@ -516,6 +516,7 @@ describe.each(WAITERS)('viem adapter with multiple confirmations against %s', (_
 
 it.each([
   ['receipt status', {}, { status: ['0x1'] }],
+  ['zero block hash', { blockHash: `0x${'0'.repeat(64)}` }, { blockHash: `0x${'0'.repeat(64)}` }],
   ['transaction value', { value: [] }, {}],
   ['chain ID', { chainId: [numberToHex(base.id)] }, {}],
   ['transaction block', { blockNumber: [numberToHex(START_BLOCK)] }, {}],

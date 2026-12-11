@@ -1,4 +1,4 @@
-import type { Hex } from 'viem';
+import type { Hex, RpcTransaction, RpcTransactionReceipt } from 'viem';
 
 import {
   ConfirmationError,
@@ -150,6 +150,39 @@ type ResumeEvidence = {
   };
 };
 
+function rpcQuantity(value: unknown): bigint {
+  if (typeof value !== 'string' || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value)) {
+    throw new TypeError('Expected a hex RPC quantity in the resume proof');
+  }
+  return BigInt(value);
+}
+
+/** Decode only the proof fields, before a provider can coerce malformed RPC values. */
+export function decodeRpcResumeEvidence(
+  transaction: RpcTransaction | null,
+  receipt: RpcTransactionReceipt | null,
+): ResumeEvidence | null {
+  if (transaction === null || receipt === null) return null;
+  return {
+    transaction: {
+      hash: transaction.hash,
+      blockHash: transaction.blockHash,
+      blockNumber: rpcQuantity(transaction.blockNumber),
+      chainId: rpcQuantity(transaction.chainId),
+      from: transaction.from,
+      to: transaction.to,
+      input: transaction.input,
+      value: rpcQuantity(transaction.value),
+    },
+    receipt: {
+      success: receipt.status === '0x1',
+      hash: receipt.transactionHash,
+      blockHash: receipt.blockHash,
+      blockNumber: rpcQuantity(receipt.blockNumber),
+    },
+  };
+}
+
 function provesStep(
   { transaction, receipt }: ResumeEvidence,
   hash: Hex,
@@ -161,6 +194,7 @@ function provesStep(
     sameHex(transaction.hash, hash) &&
     typeof receipt.blockHash === 'string' &&
     /^0x[0-9a-fA-F]{64}$/.test(receipt.blockHash) &&
+    !/^0x0{64}$/.test(receipt.blockHash) &&
     sameHex(transaction.blockHash, receipt.blockHash) &&
     transaction.blockNumber >= 0n &&
     transaction.blockNumber === receipt.blockNumber &&

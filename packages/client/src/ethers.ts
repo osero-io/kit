@@ -1,6 +1,7 @@
 import { isError, type Signer, type TransactionReceipt, type TransactionResponse } from 'ethers';
 
 import {
+  decodeRpcResumeEvidence,
   preflightExecutorCapabilities,
   runExecutionPlan,
   verifyResume,
@@ -253,6 +254,15 @@ function executePlan(
 
   return new ResultAsync(preflight()).andThen((validatedPlan) =>
     verifyResume(validatedPlan, resolvedOptions.value.resume, async (hash) => {
+      // JSON-RPC providers expose the original quantities. Other ethers
+      // providers (for example FallbackProvider) only expose typed reads.
+      if ('send' in provider && typeof provider.send === 'function') {
+        const [transaction, receipt] = await Promise.all([
+          provider.send('eth_getTransactionByHash', [hash]),
+          provider.send('eth_getTransactionReceipt', [hash]),
+        ]);
+        return decodeRpcResumeEvidence(transaction, receipt);
+      }
       const [transaction, receipt] = await Promise.all([
         provider.getTransaction(hash),
         provider.getTransactionReceipt(hash),
