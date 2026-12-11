@@ -450,8 +450,13 @@ export type OseroApiRouteSummary = {
   readonly bridge: OseroApiBridgeProtocol | null;
 };
 
+type RefreshAssetLocators = {
+  readonly source: OseroApiAssetLocator;
+  readonly destination: OseroApiAssetLocator;
+};
+
 /**
- * The fields a quote issues for refreshing itself. Send it back unchanged.
+ * Persist this entire context and pass it unchanged to `refreshSwapQuote`.
  *
  * Primitive fields this SDK release does not know survive decoding and are
  * returned verbatim on the next refresh, so a field the API adds later (for
@@ -459,6 +464,12 @@ export type OseroApiRouteSummary = {
  * present at runtime after the known fields; read one with a cast if needed.
  */
 export type OseroApiRefreshContext = {
+  /**
+   * Added by the SDK from the decoded pair and omitted from the HTTP request.
+   * Optional for compatibility with older contexts, but required to refresh.
+   * For an older context, supply the original quote's pair or get a new quote.
+   */
+  readonly sdkAssetLocators?: RefreshAssetLocators;
   readonly provider: OseroApiQuoteProvider;
   readonly walletAddress: Address;
   readonly sourceAssetId: OseroApiAssetId;
@@ -1015,21 +1026,36 @@ export class OseroApiClient {
     trace: TelemetryTrace | undefined,
     approvalBlockFloors?: ReadonlyMap<number, bigint>,
   ): ResultAsync<OseroApiHostedSwapWorkflow, OseroApiClientError> {
+    const parsed = decode(refreshContext, (context) => {
+      const locators = asRecord(context.sdkAssetLocators, 'refreshContext.sdkAssetLocators');
+      return {
+        body: decodeRefreshContext(context, 'refreshContext'),
+        source: decodeAssetLocator(locators.source, 'refreshContext.sdkAssetLocators.source'),
+        destination: decodeAssetLocator(
+          locators.destination,
+          'refreshContext.sdkAssetLocators.destination',
+        ),
+      };
+    });
+    if (parsed.isErr()) {
+      return errAsync(ValidationError.forField('refreshContext', parsed.error.message));
+    }
+    const { body, source, destination } = parsed.value;
     return this.requestJson({
       method: 'POST',
       path: 'swap/quote/refresh',
-      body: refreshContext,
+      body,
       options,
       trace,
       decoder: (value) =>
         decodeSwapQuoteResponse(value, {
-          fromAddress: refreshContext.walletAddress,
-          fromAssetId: refreshContext.sourceAssetId,
-          toAssetId: refreshContext.destinationAssetId,
-          amount: refreshContext.amount,
-          slippageBps: refreshContext.slippage.bps,
-          referralCode: refreshContext.referralCode,
-          provider: refreshContext.provider,
+          fromAddress: body.walletAddress,
+          fromAssetId: body.sourceAssetId,
+          toAssetId: body.destinationAssetId,
+          amount: body.amount,
+          slippageBps: body.slippage.bps,
+          referralCode: body.referralCode,
+          refresh: { provider: body.provider, source, destination },
         }),
     }).andThen((response) =>
       this.prepareHostedWorkflow(response, options?.signal, approvalBlockFloors),
@@ -2191,17 +2217,19 @@ function decodeSupportedAssetsResponse(
   }));
 }
 
+type SwapQuoteExpectation = {
+  readonly fromAddress: Address;
+  readonly fromAssetId: string;
+  readonly toAssetId: string;
+  readonly amount: OseroApiIntegerString;
+  readonly slippageBps: string;
+  readonly referralCode: number | null;
+  readonly refresh?: RefreshAssetLocators & { readonly provider: OseroApiQuoteProvider };
+};
+
 function decodeSwapQuoteResponse(
   value: unknown,
-  expected: {
-    readonly fromAddress: Address;
-    readonly fromAssetId: string;
-    readonly toAssetId: string;
-    readonly amount: OseroApiIntegerString;
-    readonly slippageBps: string;
-    readonly referralCode: number | null;
-    readonly provider?: OseroApiQuoteProvider;
-  },
+  expected: SwapQuoteExpectation,
 ): Result<OseroApiSwapQuoteResponse, UnexpectedError> {
   return decode(value, (root) => {
     const response = {
@@ -2227,7 +2255,17 @@ function decodeSwapQuoteResponse(
       ),
     };
     assertSwapQuoteInvariants(response, expected);
-    return response;
+    const { source, destination } = response.pair;
+    return {
+      ...response,
+      refreshContext: {
+        ...response.refreshContext,
+        sdkAssetLocators: {
+          source: { chainId: source.chainId, address: source.address },
+          destination: { chainId: destination.chainId, address: destination.address },
+        },
+      },
+    };
   });
 }
 
@@ -2268,22 +2306,14 @@ function decodeTransferStatus(
 
 function assertSwapQuoteInvariants(
   response: OseroApiSwapQuoteResponse,
-  expected: {
-    readonly fromAddress: Address;
-    readonly fromAssetId: string;
-    readonly toAssetId: string;
-    readonly amount: OseroApiIntegerString;
-    readonly slippageBps: string;
-    readonly referralCode: number | null;
-    readonly provider?: OseroApiQuoteProvider;
-  },
+  expected: SwapQuoteExpectation,
 ): void {
   const { executionPlan, pair, provider, quote, refreshContext, routeSummary, statusContext } =
     response;
   if (!isAddressEqual(refreshContext.walletAddress, expected.fromAddress)) {
     throw new DecodeError('$.refreshContext.walletAddress must match the requested fromAddress');
   }
-  if (expected.provider !== undefined && provider !== expected.provider) {
+  if (expected.refresh !== undefined && provider !== expected.refresh.provider) {
     throw new DecodeError('$.provider must match the provider-locked Refresh Context');
   }
   if (quote.inputAmount.raw !== expected.amount || refreshContext.amount !== expected.amount) {
@@ -2295,8 +2325,13 @@ function assertSwapQuoteInvariants(
   ) {
     throw new DecodeError('$.refreshContext asset ids must match $.pair');
   }
-  assertRequestedAsset(pair.source, expected.fromAssetId, 'source');
-  assertRequestedAsset(pair.destination, expected.toAssetId, 'destination');
+  assertRequestedAsset(pair.source, expected.fromAssetId, 'source', expected.refresh?.source);
+  assertRequestedAsset(
+    pair.destination,
+    expected.toAssetId,
+    'destination',
+    expected.refresh?.destination,
+  );
   if (quote.slippage.bps !== expected.slippageBps) {
     throw new DecodeError('$.quote.slippage.bps must match the requested slippage');
   }
@@ -2432,15 +2467,19 @@ function assertRequestedAsset(
   asset: OseroApiSwapAsset,
   requestedRef: string,
   role: 'source' | 'destination',
+  previous?: OseroApiAssetLocator,
 ): void {
-  const locator = parseAssetLocatorString(requestedRef);
-  if (locator === undefined) {
-    if (asset.assetId !== requestedRef) {
-      throw new DecodeError(`$.pair.${role}.assetId must match the requested asset id`);
-    }
-    return;
+  // Only the initial request can use a locator in place of an id. Refreshes require both.
+  const requestedLocator =
+    previous === undefined ? parseAssetLocatorString(requestedRef) : undefined;
+  if (requestedLocator === undefined && asset.assetId !== requestedRef) {
+    throw new DecodeError(`$.pair.${role}.assetId must match the requested asset id`);
   }
-  if (asset.chainId !== locator.chainId || !isAddressEqual(asset.address, locator.address)) {
+  const locator = previous ?? requestedLocator;
+  if (
+    locator !== undefined &&
+    (asset.chainId !== locator.chainId || !isAddressEqual(asset.address, locator.address))
+  ) {
     throw new DecodeError(`$.pair.${role} must match the requested asset locator`);
   }
 }
@@ -2697,6 +2736,14 @@ function decodePreparedTransaction(value: unknown, path: string): OseroApiPrepar
   };
 }
 
+function decodeAssetLocator(value: unknown, path: string): OseroApiAssetLocator {
+  const record = asRecord(value, path);
+  return {
+    chainId: positiveChainIdField(record, 'chainId', `${path}.chainId`),
+    address: addressField(record, 'address', `${path}.address`),
+  };
+}
+
 function decodeRefreshContext(value: unknown, path: string): OseroApiRefreshContext {
   const record = asRecord(value, path);
   const known: OseroApiRefreshContext = {
@@ -2718,13 +2765,11 @@ function decodeRefreshContext(value: unknown, path: string): OseroApiRefreshCont
     ),
     referralCode: nullableField(record, 'referralCode', `${path}.referralCode`, decodeReferralCode),
   };
-  // The API is the authority on what a Refresh Context contains. A primitive
-  // field a newer API adds is kept after the known fields and echoed back on
-  // refresh, mirroring the Status Context. Known fields are never overridden,
-  // and a context without extra fields serializes exactly as before.
+  // Keep future primitive fields in wire order. Reserve sdkAssetLocators for
+  // the SDK so it can only come from the decoded pair and never goes on the wire.
   const extras: Record<string, string | number | boolean> = {};
   for (const [key, extra] of Object.entries(record)) {
-    if (Object.hasOwn(known, key)) continue;
+    if (key === 'sdkAssetLocators' || Object.hasOwn(known, key)) continue;
     if (typeof extra === 'string' || typeof extra === 'boolean') extras[key] = extra;
     else if (typeof extra === 'number' && Number.isFinite(extra)) extras[key] = extra;
   }
