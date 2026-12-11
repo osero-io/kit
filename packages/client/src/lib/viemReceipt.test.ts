@@ -4,6 +4,7 @@ import {
   createPublicClient,
   createWalletClient,
   custom,
+  formatTransactionRequest,
   numberToHex,
   publicActions,
   type Address,
@@ -101,6 +102,7 @@ function scriptedNode(replacement: Mined, options: { readonly mineAfter?: bigint
   let replacedAt = START_BLOCK + (options.mineAfter ?? 1n);
   let head = START_BLOCK - 1n;
   const calls: string[] = [];
+  const estimated: unknown[] = [];
   const sent: unknown[] = [];
   const request = async ({ method, params }: { method: string; params?: unknown }) => {
     calls.push(method);
@@ -109,6 +111,7 @@ function scriptedNode(replacement: Mined, options: { readonly mineAfter?: bigint
       case 'eth_chainId':
         return numberToHex(base.id);
       case 'eth_estimateGas':
+        estimated.push(first);
         return '0x5208';
       case 'eth_sendTransaction':
         sent.push(first);
@@ -159,6 +162,7 @@ function scriptedNode(replacement: Mined, options: { readonly mineAfter?: bigint
   return {
     transport: custom({ request }),
     calls,
+    estimated,
     sent,
     /** Mines the replacement in the next block. */
     mineNow(): void {
@@ -431,6 +435,34 @@ function walletClient(replacement: Mined) {
     }),
   };
 }
+
+function formatWithCustomField(args: Parameters<typeof formatTransactionRequest>[0]) {
+  return { ...formatTransactionRequest(args), customField: 'preserved' };
+}
+
+it('preserves the chain formatter and pins both viem RPC requests to the plan', async () => {
+  const node = scriptedNode(REPRICED);
+  const wallet = createWalletClient({
+    account: ACCOUNT,
+    chain: {
+      ...base,
+      formatters: {
+        ...base.formatters,
+        transactionRequest: { type: 'transactionRequest', format: formatWithCustomField },
+      },
+    },
+    transport: node.transport,
+    pollingInterval: 1,
+  });
+
+  const result = await sendWith(wallet, plan().single);
+
+  expect(result.isOk()).toBe(true);
+  const fields = { chainId: numberToHex(base.id), customField: 'preserved' };
+  expect(node.estimated).toMatchObject([fields]);
+  expect(node.sent).toMatchObject([fields]);
+  expect(wallet.chain.formatters.transactionRequest.format).toBe(formatWithCustomField);
+});
 
 describe.each(WAITERS)('viem adapter with multiple confirmations against %s', (_name, older) => {
   if (older) emulateViemBefore2_57_12();

@@ -48,6 +48,7 @@ type ReceiptWaitInput = {
 };
 
 const actions = vi.hoisted(() => ({
+  getChainId: vi.fn<(client: { chain: Chain }) => Promise<number>>(),
   estimateGas: vi.fn<(...args: unknown[]) => Promise<bigint>>(),
   getCapabilities: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   getBlock: vi.fn<(_client: unknown, input: unknown) => Promise<unknown>>(),
@@ -90,6 +91,7 @@ function receipt(transactionHash: Hex, status: 'success' | 'reverted' = 'success
 }
 
 function resetActions(): void {
+  actions.getChainId.mockReset().mockImplementation(async (client) => client.chain.id);
   actions.estimateGas.mockReset().mockResolvedValue(100n);
   actions.getCapabilities.mockReset().mockResolvedValue({
     atomic: { status: 'unsupported' },

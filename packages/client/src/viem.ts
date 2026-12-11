@@ -1,4 +1,6 @@
 import {
+  formatTransactionRequest,
+  numberToHex,
   type Account,
   type Chain,
   type Transport,
@@ -8,11 +10,13 @@ import {
 } from 'viem';
 import {
   estimateGas as estimateGasWithViem,
+  getChainId,
   getTransactionReceipt,
   sendTransaction as sendTransactionWithViem,
 } from 'viem/actions';
 
 import {
+  estimateStepGas,
   preflightExecutorCapabilities,
   runExecutionPlan,
   toCompletedExecutionStep,
@@ -26,7 +30,6 @@ import {
   ConfigurationError,
   ConfirmationError,
   SigningError,
-  SimulationError,
   TransactionError,
   ValidationError,
 } from './lib/errors.js';
@@ -104,6 +107,27 @@ function resolveOptions(
   return ok({ ...options, confirmations: confirmations.value, gasBufferBps });
 }
 
+// viem checks the chain before a wallet send, but its default RPC formatter
+// omits chainId. Keep the chain's own formatting and pin the final requests.
+function forPlanChain(client: ConnectedWalletClient): ConnectedWalletClient {
+  const { chain } = client;
+  const format = chain.formatters?.transactionRequest?.format ?? formatTransactionRequest;
+  const chainId = numberToHex(chain.id);
+  return {
+    ...client,
+    chain: {
+      ...chain,
+      formatters: {
+        ...chain.formatters,
+        transactionRequest: {
+          type: 'transactionRequest',
+          format: (...args) => ({ ...format(...args), chainId }),
+        },
+      },
+    },
+  };
+}
+
 function sendSingleTransaction(
   walletClient: ConnectedWalletClient,
   plan: ExecutionPlan,
@@ -111,19 +135,19 @@ function sendSingleTransaction(
   context: SingleTransactionContext,
   options: ResolvedOptions,
 ): ResultAsync<SingleTransactionResult, SendWithError> {
-  return ResultAsync.fromPromise(
-    estimateGasWithViem(walletClient, {
-      account: walletClient.account,
-      to: request.to,
-      data: request.data,
-      value: request.value,
-    }),
-    (cause) => SimulationError.from(cause, context.failure('simulation')),
+  return estimateStepGas(
+    request,
+    context,
+    options.gasBufferBps,
+    () => getChainId(walletClient),
+    () =>
+      estimateGasWithViem(walletClient, {
+        account: walletClient.account,
+        to: request.to,
+        data: request.data,
+        value: request.value,
+      }),
   )
-    .map((gas) => {
-      const numerator = gas * BigInt(10_000 + options.gasBufferBps);
-      return (numerator + 9_999n) / 10_000n;
-    })
     .andThen((gas) => {
       const expiry = checkExecutionPlanExpiry(plan, context.failure('preflight'));
       if (expiry.isErr()) return errAsync(expiry.error);
@@ -295,10 +319,11 @@ function executePlan(
   const capability = preflightExecutorCapabilities(binding.value, VIEM_EXECUTOR_CAPABILITIES);
   if (capability.isErr()) return errAsync(capability.error);
 
+  const boundClient = forPlanChain(walletClient);
   return verifyResumeReceipts(walletClient, binding.value, resolvedOptions.value).andThen(() => {
     const executor: SingleTxExecutor = (transaction, context) =>
       sendSingleTransaction(
-        walletClient,
+        boundClient,
         binding.value,
         transaction,
         context,

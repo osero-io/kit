@@ -1,7 +1,10 @@
 import type { Hex } from 'viem';
 
 import {
+  ChainMismatchError,
   ProgressCallbackError,
+  RpcError,
+  SimulationError,
   UnsupportedCapabilityError,
   type CompletedExecutionStep,
   type ExecutionFailureContext,
@@ -42,6 +45,41 @@ export type SingleTxExecutor = (
   transaction: TransactionRequest,
   context: SingleTransactionContext,
 ) => ResultAsync<SingleTransactionResult, SendWithError>;
+
+/** Check the active chain after progress callbacks and again after the estimate. */
+export function estimateStepGas(
+  request: TransactionRequest,
+  context: SingleTransactionContext,
+  gasBufferBps: number,
+  readChainId: () => Promise<number>,
+  estimateGas: () => Promise<bigint>,
+): ResultAsync<bigint, SendWithError> {
+  const checkChain = () =>
+    ResultAsync.fromPromise(readChainId(), (cause) =>
+      Object.assign(RpcError.from({ cause, operation: 'getChainId', chainId: request.chainId }), {
+        execution: context.failure('preflight'),
+      }),
+    ).andThen((actual) =>
+      actual === request.chainId
+        ? ok(undefined)
+        : err(new ChainMismatchError(request.chainId, actual, context.failure('preflight'))),
+    );
+
+  const estimate = async (): Promise<Result<bigint, SendWithError>> => {
+    const before = await checkChain();
+    if (before.isErr()) return err(before.error);
+    const gas = await ResultAsync.fromPromise(estimateGas(), (cause) =>
+      SimulationError.from(cause, context.failure('simulation')),
+    );
+    // Some nodes reject the estimate itself when the chain changes.
+    const after = await checkChain();
+    if (after.isErr()) return err(after.error);
+    if (gas.isErr()) return err(gas.error);
+    const numerator = gas.value * BigInt(10_000 + gasBufferBps);
+    return ok((numerator + 9_999n) / 10_000n);
+  };
+  return new ResultAsync(estimate());
+}
 
 function withoutBigints(value: unknown): unknown {
   if (typeof value === 'bigint') return value.toString();

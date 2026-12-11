@@ -218,6 +218,25 @@ describe('ethers stage behavior', () => {
     if (signingResult.isErr()) expect(signingResult.error.code).toBe('SIGNING_FAILED');
   });
 
+  it('fails closed when the chain cannot be read after estimating a later step', async () => {
+    const state = makeHarness();
+    state.estimateGas.mockResolvedValueOnce(100n).mockImplementationOnce(async () => {
+      state.getNetwork.mockRejectedValue(new Error('offline'));
+      return 100n;
+    });
+    const plan = twoStepPlan();
+
+    const result = await sendWith(state.signer, plan);
+
+    const error = result._unsafeUnwrapErr();
+    expect(error).toMatchObject({
+      code: 'RPC_REQUEST_FAILED',
+      execution: { stage: 'preflight', stepIndex: 1, completed: [{ hash: hash(1) }] },
+    });
+    expect(executionResumeStateFromError(plan, error).isOk()).toBe(true);
+    expect(state.sendTransaction).toHaveBeenCalledOnce();
+  });
+
   it('uses a fresh buffered estimate instead of advisory gas', async () => {
     const state = makeHarness();
 
