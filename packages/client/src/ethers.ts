@@ -3,7 +3,7 @@ import { isError, type Signer, type TransactionReceipt, type TransactionResponse
 import {
   preflightExecutorCapabilities,
   runExecutionPlan,
-  toCompletedExecutionStep,
+  verifyResume,
   type SingleTransactionContext,
   type SingleTransactionResult,
   type SingleTxExecutor,
@@ -31,11 +31,7 @@ import type {
   TransactionRequest,
   TransactionResult,
 } from './lib/types.js';
-import {
-  validateConfirmations,
-  validateExecutorBinding,
-  validateResumeState,
-} from './lib/validation.js';
+import { validateConfirmations, validateExecutorBinding } from './lib/validation.js';
 
 const HASH_PATTERN = /^0x[0-9a-fA-F]{64}$/;
 
@@ -216,57 +212,6 @@ function waitForEthersReceipt(
   });
 }
 
-function verifyResumeReceipts(
-  signer: Signer,
-  plan: ExecutionPlan,
-  options: ResolvedOptions,
-): ResultAsync<void, SendWithError> {
-  const resume = validateResumeState(plan, options.resume);
-  if (resume.isErr()) return errAsync(resume.error);
-  if (signer.provider === null) {
-    return errAsync(
-      new ConfigurationError('ethers Signer must have a provider attached', 'signer.provider'),
-    );
-  }
-
-  const verification = async (): Promise<Result<void, SendWithError>> => {
-    // oxlint-disable no-await-in-loop -- Validate the confirmed prefix in deterministic order.
-    for (const transaction of resume.value) {
-      const step = plan.steps[transaction.stepIndex]!;
-      const completed = resume.value.slice(0, transaction.stepIndex);
-      const execution = {
-        planId: plan.id,
-        stepId: step.id,
-        stepIndex: transaction.stepIndex,
-        operation: step.operation,
-        stage: 'confirmation' as const,
-        hash: transaction.hash,
-        completed: completed.map(toCompletedExecutionStep),
-      };
-      const receipt = await ResultAsync.fromPromise(
-        signer.provider!.getTransactionReceipt(transaction.hash),
-        (cause) => ConfirmationError.from(cause, execution),
-      );
-      if (receipt.isErr()) return err(receipt.error);
-      if (
-        receipt.value === null ||
-        receipt.value.status !== 1 ||
-        receipt.value.hash.toLowerCase() !== transaction.hash.toLowerCase()
-      ) {
-        return err(
-          new ConfirmationError(
-            `Resume proof for step ${step.id} is not a successful matching receipt`,
-            execution,
-          ),
-        );
-      }
-    }
-    // oxlint-enable no-await-in-loop
-    return ok(undefined);
-  };
-  return new ResultAsync(verification());
-}
-
 function executePlan(
   signer: Signer,
   plan: ExecutionPlan,
@@ -274,7 +219,8 @@ function executePlan(
 ): ResultAsync<TransactionResult, SendWithError> {
   const resolvedOptions = resolveOptions(options);
   if (resolvedOptions.isErr()) return errAsync(resolvedOptions.error);
-  if (signer.provider === null) {
+  const provider = signer.provider;
+  if (provider === null) {
     return errAsync(
       new ConfigurationError('ethers Signer must have a provider attached', 'signer.provider'),
     );
@@ -287,7 +233,7 @@ function executePlan(
         (cause) =>
           new ConfigurationError('Could not resolve ethers signer account', 'signer', { cause }),
       ),
-      ResultAsync.fromPromise(signer.provider!.getNetwork(), (cause) =>
+      ResultAsync.fromPromise(provider.getNetwork(), (cause) =>
         RpcError.from({
           cause,
           operation: 'getNetwork',
@@ -306,15 +252,23 @@ function executePlan(
   };
 
   return new ResultAsync(preflight()).andThen((validatedPlan) =>
-    verifyResumeReceipts(signer, validatedPlan, resolvedOptions.value).andThen(() => {
+    verifyResume(validatedPlan, resolvedOptions.value.resume, async (hash) => {
+      // A provider such as FallbackProvider only returns normalized fields.
+      // Reading one of its backends directly would bypass the configured quorum.
+      if (!('send' in provider) || typeof provider.send !== 'function') {
+        throw new Error('Resuming with ethers requires a provider with JSON-RPC send');
+      }
+      return Promise.all([
+        provider.send('eth_getTransactionByHash', [hash]),
+        provider.send('eth_getTransactionReceipt', [hash]),
+      ]);
+    }).andThen((resume) => {
       const executor: SingleTxExecutor = (transaction, context) =>
         sendSingleTransaction(signer, validatedPlan, transaction, context, resolvedOptions.value);
-      return runExecutionPlan(
-        validatedPlan,
-        executor,
-        ETHERS_EXECUTOR_CAPABILITIES,
-        resolvedOptions.value,
-      );
+      return runExecutionPlan(validatedPlan, executor, ETHERS_EXECUTOR_CAPABILITIES, {
+        ...resolvedOptions.value,
+        resume,
+      });
     }),
   );
 }

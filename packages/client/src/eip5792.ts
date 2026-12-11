@@ -1,10 +1,5 @@
 import type { Account, Address, Chain, Hex, Transport, WalletClient } from 'viem';
-import {
-  getCapabilities,
-  getTransactionReceipt,
-  sendCalls,
-  waitForCallsStatus,
-} from 'viem/actions';
+import { getCapabilities, sendCalls, waitForCallsStatus } from 'viem/actions';
 
 import { preflightExecutorCapabilities, toCompletedExecutionStep } from './lib/adapters.js';
 import {
@@ -35,12 +30,12 @@ import type {
   TransactionRequest,
   TransactionResult,
 } from './lib/types.js';
+import { validateConfirmations, validateExecutorBinding } from './lib/validation.js';
 import {
-  validateConfirmations,
-  validateExecutorBinding,
-  validateResumeState,
-} from './lib/validation.js';
-import { nonRepricedReplacementError, waitForViemReceipt } from './lib/viemReceipt.js';
+  nonRepricedReplacementError,
+  verifyViemResume,
+  waitForViemReceipt,
+} from './lib/viemReceipt.js';
 import { sendWith as sendWithViem, type SendWithOptions as ViemSendWithOptions } from './viem.js';
 
 export type SendWithOptions = ViemSendWithOptions & {
@@ -254,70 +249,6 @@ function failureContext(
   };
 }
 
-function verifyResumeReceipts(
-  walletClient: ConnectedWalletClient,
-  plan: ExecutionPlan,
-  options: ResolvedOptions,
-): ResultAsync<readonly ConfirmedTransaction[], SendWithError> {
-  const resume = validateResumeState(plan, options.resume);
-  if (resume.isErr()) return errAsync(resume.error);
-
-  const verification = async (): Promise<
-    Result<readonly ConfirmedTransaction[], SendWithError>
-  > => {
-    // oxlint-disable no-await-in-loop -- Resume proofs must be checked in prefix order.
-    for (const transaction of resume.value) {
-      const step = {
-        index: transaction.stepIndex,
-        transaction: plan.steps[transaction.stepIndex]!,
-      };
-      let receipt: unknown;
-      try {
-        receipt = await getTransactionReceipt(walletClient, { hash: transaction.hash });
-      } catch (cause) {
-        return err(
-          ConfirmationError.from(
-            cause,
-            failureContext(
-              plan,
-              step,
-              'confirmation',
-              resume.value.slice(0, transaction.stepIndex),
-              transaction.hash,
-            ),
-          ),
-        );
-      }
-      if (
-        typeof receipt !== 'object' ||
-        receipt === null ||
-        !('status' in receipt) ||
-        receipt.status !== 'success' ||
-        !('transactionHash' in receipt) ||
-        typeof receipt.transactionHash !== 'string' ||
-        receipt.transactionHash.toLowerCase() !== transaction.hash.toLowerCase()
-      ) {
-        return err(
-          new ConfirmationError(
-            `Resume proof for step ${step.transaction.id} is not a successful matching receipt`,
-            failureContext(
-              plan,
-              step,
-              'confirmation',
-              resume.value.slice(0, transaction.stepIndex),
-              transaction.hash,
-            ),
-          ),
-        );
-      }
-    }
-    // oxlint-enable no-await-in-loop
-    return ok(resume.value);
-  };
-
-  return new ResultAsync(verification());
-}
-
 function prepareExecution(
   walletClient: ConnectedWalletClient,
   plan: ExecutionPlan,
@@ -332,7 +263,8 @@ function prepareExecution(
   const capability = preflightExecutorCapabilities(binding.value, EIP5792_EXECUTOR_CAPABILITIES);
   if (capability.isErr()) return errAsync(capability.error);
 
-  return verifyResumeReceipts(walletClient, binding.value, options).map((confirmed) => {
+  return verifyViemResume(walletClient, binding.value, options.resume).map((resume) => {
+    const { confirmed } = resume;
     const pending = binding.value.steps.slice(confirmed.length).map((transaction, offset) => ({
       index: confirmed.length + offset,
       transaction,
@@ -342,7 +274,7 @@ function prepareExecution(
         kind: 'complete',
         plan: binding.value,
         confirmed: confirmed as NonEmpty<ConfirmedTransaction>,
-        options,
+        options: { ...options, resume },
       };
     }
     return {
@@ -352,7 +284,7 @@ function prepareExecution(
       pending: pending as unknown as NonEmpty<IndexedStep>,
       account: walletClient.account.address,
       chainId: walletClient.chain.id,
-      options,
+      options: { ...options, resume },
     };
   });
 }

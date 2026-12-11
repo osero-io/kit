@@ -26,7 +26,7 @@
     "dist/lib/actions/index.d.ts": "c67c8f0965e530f156fc1e15042200044dbfa4e17d732a3e40a0f12dace025e7",
     "dist/lib/actions/prepareSwap.d.ts": "71d4cd1aeecf8b7c7eaa8bd9cbba0495820462aedf525c271f78537861e8eb7a",
     "dist/lib/actions/quoteSwap.d.ts": "0e53aa33a034161ff9b1d7b481eab790bec082d9ddca20731a4863653a1fa4b1",
-    "dist/lib/adapters.d.ts": "12396ae19efc230c0b21c3fd862a9b6891657aba0da5b0d711a75f4e34fc5c67",
+    "dist/lib/adapters.d.ts": "76a507b1ab547e1946300e8d4294226635f0afacceee2acc2fe0d91d34756cac",
     "dist/lib/addresses.d.ts": "029395ff4e9aca2abd9bd0de7f009359015e247351fb757ad2082d0d114abd93",
     "dist/lib/allowance.d.ts": "3c9bcd9d584c89fbf64525c56dceb044c9365c43956e4cdd64322049a7b51906",
     "dist/lib/api.d.ts": "92851ccd40272c696d6a5e98aa26618bf3007b22f7a344891bc3276e473e2f80",
@@ -40,7 +40,7 @@
     "dist/lib/hostedSwap.d.ts": "fca5e13d1b51ef2fd62ed1eb1fd858fada2eced18623cc7447babc0679d6b49b",
     "dist/lib/math.d.ts": "3986b65c80e1aba320acaaca6e32e6aaa8237a328ce957921a2e515b5eafd10b",
     "dist/lib/OseroClient.d.ts": "886d7fee2761ed8473f86477932389e235282f53df20e819ebe7e0ab104250fe",
-    "dist/lib/plan.d.ts": "718abe8e44e74a350ef6494f5dfa305a30925492952ce9a2562728b5f14924a2",
+    "dist/lib/plan.d.ts": "d5eb79ac84f2df7b5387903ad246ae6a2919bddbe0743dc2a301d752b44d3440",
     "dist/lib/referrals.d.ts": "4057793c9de97af26f0848d6bac6b1458c8e359430cebce793beab14d7d94e6f",
     "dist/lib/result.d.ts": "c73c658251fe9f6dc9f1fe392124b4d0861fa046351ddef248a6ac2a5c4706c4",
     "dist/lib/routes.d.ts": "0c8613e20caaad0fd2958ee5a3aa3201373acf38ae7ec0f5cf5dcd126e0e1917",
@@ -50,7 +50,7 @@
     "dist/lib/types.d.ts": "f4eb0a658a10dcea739d29c62a088565934b31588d5ca9466beac866aa07c175",
     "dist/lib/validation.d.ts": "bff7c05e30c79b4583edbed06ed7ecf03384869b869a9940d7954e15b157c375",
     "dist/lib/version.d.ts": "4269369be11b9185926d4378e9833ace91b3cd5a85c6a81f9a3451cde49defc8",
-    "dist/lib/viemReceipt.d.ts": "952ad1962febf7b9d41ee4bf1499830937be04e83fe259a9e9750f7948d9be65",
+    "dist/lib/viemReceipt.d.ts": "b5a3156cbe3df09b3b9d8f7c8628b3b57c06e7847c633c630526e681933cff90",
     "dist/privy.d.ts": "10aca54d313e6ea8d976b57ee02273e672f434e124669368737ab01c8b0d689d",
     "dist/viem.d.ts": "39e60d5c5b724573f4b9ecc43236f6bdb2cee06cdb7d764687babd02fd1ad199"
   }

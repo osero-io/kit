@@ -12,6 +12,7 @@ import { vi } from 'vitest';
 import { sendWith, supportsAtomicBatch } from './eip5792.js';
 import {
   defineAdapterContract,
+  mockResumeRpc,
   type AdapterContractFactory,
   type AdapterFault,
 } from './lib/_testing.js';
@@ -51,8 +52,6 @@ const actions = vi.hoisted(() => ({
   estimateGas: vi.fn<(...args: unknown[]) => Promise<bigint>>(),
   getCapabilities: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   getBlock: vi.fn<(_client: unknown, input: unknown) => Promise<unknown>>(),
-  getTransactionReceipt:
-    vi.fn<(_client: unknown, input: { readonly hash: Hex }) => Promise<unknown>>(),
   sendCalls: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   sendTransaction: vi.fn<(...args: unknown[]) => Promise<Hex>>(),
   waitForCallsStatus: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -61,6 +60,8 @@ const actions = vi.hoisted(() => ({
 }));
 
 vi.mock('viem/actions', () => actions);
+
+const resumeRpc = mockResumeRpc();
 
 const ACCOUNT = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' as const;
 const OTHER_ACCOUNT = '0x3333333333333333333333333333333333333333' as const;
@@ -75,6 +76,7 @@ function wallet(account: `0x${string}` = ACCOUNT, chainId = 8453): WalletClient 
   const chain: Chain = chainId === 1 ? mainnet : base;
   return {
     account: { address: account, type: 'json-rpc' },
+    request: resumeRpc.request,
     chain,
   } as unknown as WalletClient;
 }
@@ -95,10 +97,7 @@ function resetActions(): void {
     atomic: { status: 'unsupported' },
   });
   actions.getBlock.mockReset().mockResolvedValue({ transactions: [] });
-  actions.getTransactionReceipt.mockReset().mockImplementation(async (_client, input) => ({
-    status: 'success',
-    transactionHash: input.hash,
-  }));
+  resumeRpc.reset('0x01');
   actions.sendCalls.mockReset().mockResolvedValue({ id: BATCH_ID });
   actions.sendTransaction
     .mockReset()
@@ -199,10 +198,7 @@ function injectViemFault(fault: AdapterFault, step: number): void {
     return;
   }
   if (fault.stage === 'resume-receipt') {
-    actions.getTransactionReceipt.mockImplementation(async (_client, input) => {
-      if (fault.kind === 'unavailable') throw new Error('receipt not found');
-      return { status: 'reverted', transactionHash: input.hash };
-    });
+    resumeRpc.fail(fault);
     return;
   }
   nth(actions.waitForTransactionReceipt, successfulReceipt, async (client, input) => {
@@ -220,9 +216,12 @@ const factory: AdapterContractFactory = (configuration = {}) => {
   resetActions();
   actions.getCapabilities.mockResolvedValue({ atomic: { status: 'unsupported' } });
   const valueWallet = wallet(configuration.account ?? ACCOUNT, configuration.chainId ?? 8453);
+  resumeRpc.reset();
   return {
     broadcast: actions.sendTransaction,
-    resumeReceiptLookup: actions.getTransactionReceipt,
+    resumeTransaction: resumeRpc.transaction,
+    estimateGas: actions.estimateGas,
+    resumeReceiptLookup: resumeRpc.receipt,
     // The EIP-5792 preflight verifies the proof, then the viem fallback verifies it again.
     resumeReceiptLookupsPerStep: 2,
     performs: { estimate: true },
@@ -240,6 +239,18 @@ defineAdapterContract('eip5792', factory);
 
 describe('eip5792 atomic behavior', () => {
   beforeEach(resetActions);
+
+  it('refuses to split a required atomic batch even with a matching first transaction', async () => {
+    const valuePlan = plan({ execution: 'atomic-batch' });
+    const result = await sendWith(atomicWallet(), valuePlan, {
+      resume: resumeFirstStep(valuePlan),
+    });
+
+    expect(result.isErr() && result.error).toBeInstanceOf(ConfirmationError);
+    expect(actions.sendCalls).not.toHaveBeenCalled();
+    expect(actions.sendTransaction).not.toHaveBeenCalled();
+    expect(actions.estimateGas).not.toHaveBeenCalled();
+  });
 
   it('probes atomic support without throwing', async () => {
     actions.getCapabilities
@@ -1021,13 +1032,8 @@ describe('eip5792 batch progress', () => {
 
       const resumed = await sendWith(valueWallet, valuePlan, { resume: restored.value });
 
-      expect(resumed.isOk()).toBe(true);
-      if (resumed.isOk()) {
-        expect(resumed.value.transactions.map((transaction) => transaction.hash)).toEqual([
-          hash(9),
-          hash(9),
-        ]);
-      }
+      expect(resumed.isErr() && resumed.error).toBeInstanceOf(ConfirmationError);
+      expect(actions.estimateGas).not.toHaveBeenCalled();
       expect(actions.sendCalls).not.toHaveBeenCalled();
       expect(actions.sendTransaction).not.toHaveBeenCalled();
     },
@@ -1166,7 +1172,7 @@ describe('eip5792 batch identity and resume', () => {
     if (derived.isErr()) throw derived.error;
     expect(derived.value).toEqual(resumeFirstStep(valuePlan));
     actions.sendCalls.mockClear();
-    actions.getTransactionReceipt.mockClear();
+    resumeRpc.receipt.mockClear();
 
     const resumed = await sendWith(valueWallet, valuePlan, { resume: derived.value });
 
@@ -1179,7 +1185,7 @@ describe('eip5792 batch identity and resume', () => {
       ]);
     }
     // The confirmed prefix was re-verified and only the two pending steps were batched.
-    expect(actions.getTransactionReceipt).toHaveBeenCalledOnce();
+    expect(resumeRpc.receipt).toHaveBeenCalledOnce();
     expect(actions.sendCalls).toHaveBeenCalledOnce();
     expect(actions.sendCalls).toHaveBeenCalledWith(
       expect.anything(),

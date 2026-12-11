@@ -15,6 +15,7 @@ import { base } from 'viem/chains';
 
 import { sendWith as sendWithPrivy } from '../privy.js';
 import { sendWith } from '../viem.js';
+import { singleTransactionResultForPlan } from './_testing.js';
 import { ConfirmationError } from './errors.js';
 import { createExecutionPlan, createTransactionRequest } from './plan.js';
 import { waitForViemReceipt, type SubmittedTransaction } from './viemReceipt.js';
@@ -512,6 +513,109 @@ describe.each(WAITERS)('viem adapter with multiple confirmations against %s', (_
     },
   );
 });
+
+it.each([
+  ['receipt status', {}, { status: ['0x1'] }],
+  ['zero block hash', { blockHash: `0x${'0'.repeat(64)}` }, { blockHash: `0x${'0'.repeat(64)}` }],
+  ['transaction value', { value: [] }, {}],
+  ['chain ID', { chainId: [numberToHex(base.id)] }, {}],
+  ['transaction block', { blockNumber: [numberToHex(START_BLOCK)] }, {}],
+  ['receipt block', {}, { blockNumber: [numberToHex(START_BLOCK)] }],
+] as const)(
+  'rejects a malformed RPC %s before estimating or sending',
+  async (_field, tx, receipt) => {
+    const built = createExecutionPlan({ steps: plan().steps });
+    if (built.isErr()) throw built.error;
+    const { transactions: confirmed } = singleTransactionResultForPlan(built.value, ORIGINAL);
+    const transaction = rpcTransaction(ORIGINAL, SUBMITTED_AS_MINED, START_BLOCK);
+    const methods: string[] = [];
+    const wallet = createWalletClient({
+      chain: base,
+      account: ACCOUNT,
+      transport: custom(
+        {
+          request: async ({ method }: { method: string }) => {
+            methods.push(method);
+            if (method === 'eth_getTransactionByHash') return { ...transaction, ...tx };
+            if (method === 'eth_getTransactionReceipt')
+              return {
+                transactionHash: ORIGINAL,
+                blockNumber: transaction.blockNumber,
+                blockHash: transaction.blockHash,
+                status: '0x1',
+                logs: [],
+                ...receipt,
+              };
+            throw new Error('unexpected RPC');
+          },
+        },
+        { retryCount: 0 },
+      ),
+    });
+
+    const result = await sendWith(wallet, built.value, {
+      resume: { planId: built.value.id, confirmed },
+    });
+
+    expect(result.isErr() && result.error).toBeInstanceOf(ConfirmationError);
+    expect(methods).not.toContain('eth_estimateGas');
+    expect(methods).not.toContain('eth_sendTransaction');
+  },
+);
+
+it.each([REPRICED, OTHER_CALL])(
+  'checks a repriced resume through the Privy transport with input $input',
+  async (mined) => {
+    const valuePlan = plan().single;
+    const first = singleTransactionResultForPlan(valuePlan, REPLACEMENT).transactions[0]!;
+    const confirmed = [
+      {
+        ...first,
+        submittedHash: ORIGINAL,
+        replacement: {
+          reason: 'repriced',
+          originalHash: ORIGINAL,
+          replacementHash: REPLACEMENT,
+        },
+      },
+    ];
+    const request = vi.fn<(args: { method: string; params?: unknown }) => Promise<unknown>>(
+      async ({ method }) => {
+        const transaction = rpcTransaction(REPLACEMENT, mined, START_BLOCK);
+        if (method === 'eth_getTransactionByHash') return transaction;
+        if (method === 'eth_getTransactionReceipt') {
+          return {
+            transactionHash: REPLACEMENT,
+            blockNumber: transaction.blockNumber,
+            blockHash: transaction.blockHash,
+            status: '0x1',
+            logs: [],
+          };
+        }
+        throw new Error('unexpected RPC');
+      },
+    );
+    const wallets = vi.fn<() => void>();
+    const result = await sendWithPrivy(
+      { wallets } as unknown as PrivyClient,
+      { id: 'wallet-1', address: ACCOUNT },
+      valuePlan,
+      {
+        chainId: base.id,
+        transport: custom({ request }, { retryCount: 0 }),
+        resume: { planId: valuePlan.id, confirmed },
+      },
+    );
+
+    if (mined.input === SUBMITTED.data) {
+      expect(result.isOk() && result.value.txHash).toBe(REPLACEMENT);
+    } else {
+      expect(result.isErr() && result.error).toBeInstanceOf(ConfirmationError);
+    }
+    expect(wallets).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([call]) => call.params)).toEqual([[REPLACEMENT], [REPLACEMENT]]);
+  },
+);
 
 describe.each(WAITERS)('Privy adapter with multiple confirmations against %s', (_name, older) => {
   if (older) emulateViemBefore2_57_12();
