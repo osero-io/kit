@@ -1,7 +1,6 @@
 import { isError, type Signer, type TransactionReceipt, type TransactionResponse } from 'ethers';
 
 import {
-  decodeRpcResumeEvidence,
   preflightExecutorCapabilities,
   runExecutionPlan,
   verifyResume,
@@ -254,46 +253,15 @@ function executePlan(
 
   return new ResultAsync(preflight()).andThen((validatedPlan) =>
     verifyResume(validatedPlan, resolvedOptions.value.resume, async (hash) => {
-      // JSON-RPC providers expose the original quantities. Other ethers
-      // providers (for example FallbackProvider) only expose typed reads.
-      if ('send' in provider && typeof provider.send === 'function') {
-        const [transaction, receipt] = await Promise.all([
-          provider.send('eth_getTransactionByHash', [hash]),
-          provider.send('eth_getTransactionReceipt', [hash]),
-        ]);
-        return decodeRpcResumeEvidence(transaction, receipt);
+      // A provider such as FallbackProvider only returns normalized fields.
+      // Reading one of its backends directly would bypass the configured quorum.
+      if (!('send' in provider) || typeof provider.send !== 'function') {
+        throw new Error('Resuming with ethers requires a provider with JSON-RPC send');
       }
-      const [transaction, receipt] = await Promise.all([
-        provider.getTransaction(hash),
-        provider.getTransactionReceipt(hash),
+      return Promise.all([
+        provider.send('eth_getTransactionByHash', [hash]),
+        provider.send('eth_getTransactionReceipt', [hash]),
       ]);
-      if (
-        transaction === null ||
-        receipt === null ||
-        transaction.blockNumber === null ||
-        !Number.isSafeInteger(transaction.blockNumber) ||
-        !Number.isSafeInteger(receipt.blockNumber)
-      ) {
-        return null;
-      }
-      return {
-        transaction: {
-          hash: transaction.hash,
-          blockHash: transaction.blockHash,
-          blockNumber: BigInt(transaction.blockNumber),
-          chainId: transaction.chainId,
-          from: transaction.from,
-          to: transaction.to,
-          input: transaction.data,
-          value: transaction.value,
-        },
-        receipt: {
-          success: receipt.status === 1,
-          hash: receipt.hash,
-          blockHash: receipt.blockHash,
-          blockNumber: BigInt(receipt.blockNumber),
-        },
-      };
     }).andThen((resume) => {
       const executor: SingleTxExecutor = (transaction, context) =>
         sendSingleTransaction(signer, validatedPlan, transaction, context, resolvedOptions.value);

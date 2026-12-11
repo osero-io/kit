@@ -225,7 +225,7 @@ const resumed = resumeExecutionPlan(restored.value, persistedResumeState);
 if (resumed.isErr()) throw resumed.error;
 ```
 
-A confirmation failure carries the submitted hash and confirmed prefix. Persist that context before retrying. `resumeExecutionPlan` checks the prefix offline. When resuming with `sendWith`, make sure the provider supports both `eth_getTransactionByHash` and `eth_getTransactionReceipt`. Each step needs a distinct successful transaction on the plan's chain with matching sender, recipient, calldata bytes, and value. Repriced steps use the effective hash.
+A confirmation failure carries the submitted hash and confirmed prefix. Persist that context before retrying. `resumeExecutionPlan` checks the prefix offline. When resuming with `sendWith`, make sure the provider supports both `eth_getTransactionByHash` and `eth_getTransactionReceipt`. Each step needs a distinct successful transaction on the plan's chain with matching sender, recipient, calldata bytes, and value. Repriced steps use the effective hash. For ethers, use a provider exposing raw JSON-RPC `send` for nonempty prefixes. `FallbackProvider` exposes normalized responses only, so it cannot resume confirmed steps.
 
 If the provider cannot return matching evidence, `sendWith` returns `ConfirmationError` before estimating gas or sending anything. This includes EIP-5792 batches with a shared hash or wrapped calls. Reconcile a confirmed batch with the wallet before retrying. [Resuming](./adapters.md#resuming) describes which prefixes can be verified.
 

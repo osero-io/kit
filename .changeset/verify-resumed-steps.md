@@ -2,4 +2,4 @@
 '@osero/client': patch
 ---
 
-Verify each resumed step against its mined transaction and successful receipt before sending the remaining steps. A shared EIP-5792 batch hash cannot verify individual calls and now returns `ConfirmationError`.
+Verify each resumed step against its mined transaction and successful receipt before sending the remaining steps. Resuming confirmed steps requires raw JSON-RPC access, including `send` on ethers providers. Shared EIP-5792 batch hashes and providers that cannot supply this evidence now produce `ConfirmationError`.

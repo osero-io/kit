@@ -135,21 +135,6 @@ export function matchesCall(
   );
 }
 
-type ResumeEvidence = {
-  readonly transaction: MinedCall & {
-    readonly hash: string;
-    readonly chainId: bigint;
-    readonly blockHash: string | null;
-    readonly blockNumber: bigint;
-  };
-  readonly receipt: {
-    readonly success: boolean;
-    readonly hash: string;
-    readonly blockHash: string;
-    readonly blockNumber: bigint;
-  };
-};
-
 function rpcQuantity(value: unknown): bigint {
   if (typeof value !== 'string' || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value)) {
     throw new TypeError('Expected a hex RPC quantity in the resume proof');
@@ -157,49 +142,35 @@ function rpcQuantity(value: unknown): bigint {
   return BigInt(value);
 }
 
-/** Decode only the proof fields, before a provider can coerce malformed RPC values. */
-export function decodeRpcResumeEvidence(
-  transaction: RpcTransaction | null,
-  receipt: RpcTransactionReceipt | null,
-): ResumeEvidence | null {
-  if (transaction === null || receipt === null) return null;
-  return {
-    transaction: {
-      hash: transaction.hash,
-      blockHash: transaction.blockHash,
-      blockNumber: rpcQuantity(transaction.blockNumber),
-      chainId: rpcQuantity(transaction.chainId),
-      from: transaction.from,
-      to: transaction.to,
-      input: transaction.input,
-      value: rpcQuantity(transaction.value),
-    },
-    receipt: {
-      success: receipt.status === '0x1',
-      hash: receipt.transactionHash,
-      blockHash: receipt.blockHash,
-      blockNumber: rpcQuantity(receipt.blockNumber),
-    },
-  };
-}
+type ResumeEvidence = readonly [RpcTransaction | null, RpcTransactionReceipt | null];
 
+/** Check the proof fields before provider formatters can coerce malformed RPC values. */
 function provesStep(
-  { transaction, receipt }: ResumeEvidence,
+  [transaction, receipt]: ResumeEvidence,
   hash: Hex,
   step: TransactionRequest,
 ): boolean {
   return (
-    receipt.success &&
-    sameHex(receipt.hash, hash) &&
+    transaction !== null &&
+    receipt !== null &&
+    receipt.status === '0x1' &&
+    sameHex(receipt.transactionHash, hash) &&
     sameHex(transaction.hash, hash) &&
     typeof receipt.blockHash === 'string' &&
     /^0x[0-9a-fA-F]{64}$/.test(receipt.blockHash) &&
     !/^0x0{64}$/.test(receipt.blockHash) &&
     sameHex(transaction.blockHash, receipt.blockHash) &&
-    transaction.blockNumber >= 0n &&
-    transaction.blockNumber === receipt.blockNumber &&
-    transaction.chainId === BigInt(step.chainId) &&
-    matchesCall(transaction, step)
+    rpcQuantity(transaction.blockNumber) === rpcQuantity(receipt.blockNumber) &&
+    rpcQuantity(transaction.chainId) === BigInt(step.chainId) &&
+    matchesCall(
+      {
+        from: transaction.from,
+        to: transaction.to,
+        input: transaction.input,
+        value: rpcQuantity(transaction.value),
+      },
+      step,
+    )
   );
 }
 
@@ -207,7 +178,7 @@ function provesStep(
 export function verifyResume(
   plan: ExecutionPlan,
   resume: ExecutionResumeState | undefined,
-  lookup: (hash: Hex) => Promise<ResumeEvidence | null>,
+  lookup: (hash: Hex) => Promise<ResumeEvidence>,
 ): ResultAsync<ExecutionResumeState, SendWithError> {
   const validated = validateResumeState(plan, resume);
   if (validated.isErr()) return errAsync(validated.error);
@@ -246,7 +217,7 @@ export function verifyResume(
       try {
         // oxlint-disable-next-line no-await-in-loop -- Report the first unverified step.
         const evidence = await lookup(hash);
-        if (evidence === null || !provesStep(evidence, hash, step)) {
+        if (!provesStep(evidence, hash, step)) {
           return err(
             new ConfirmationError(
               `Resume transaction or receipt does not match step ${step.id}`,

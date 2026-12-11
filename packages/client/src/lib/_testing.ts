@@ -270,7 +270,7 @@ const CONTRACT_ACCOUNT_LOWER = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' as c
 const CONTRACT_ACCOUNT = getAddress(CONTRACT_ACCOUNT_LOWER);
 const CONTRACT_TARGET = '0x2222222222222222222222222222222222222222' as const;
 
-function viemResumeReceipt(
+function rpcResumeReceipt(
   hash: string,
   fault?: Extract<AdapterFault, { stage: 'resume-receipt' }>,
 ) {
@@ -300,7 +300,7 @@ function resumeTransaction(hash: string) {
   };
 }
 
-export function mockResumeTransaction() {
+function mockResumeTransaction() {
   return vi.fn<(hash: string) => Promise<Record<string, unknown> | null>>(async (hash) =>
     resumeTransaction(hash),
   );
@@ -308,9 +308,7 @@ export function mockResumeTransaction() {
 
 export function mockResumeRpc() {
   const transaction = mockResumeTransaction();
-  const receipt = vi.fn<(hash: string) => Promise<unknown>>(async (hash) =>
-    viemResumeReceipt(hash),
-  );
+  const receipt = vi.fn<(hash: string) => Promise<unknown>>(async (hash) => rpcResumeReceipt(hash));
   const request = async ({ method, params: [hash] }: { method: string; params: [string] }) => {
     if (method === 'eth_getTransactionReceipt') return receipt(hash);
     if (method !== 'eth_getTransactionByHash') throw new Error('unexpected RPC');
@@ -335,7 +333,7 @@ export function mockResumeRpc() {
       receipt.mockReset();
     },
     fail(fault: Extract<AdapterFault, { stage: 'resume-receipt' }>) {
-      receipt.mockImplementation(async (hash) => viemResumeReceipt(hash, fault));
+      receipt.mockImplementation(async (hash) => rpcResumeReceipt(hash, fault));
     },
   };
 }

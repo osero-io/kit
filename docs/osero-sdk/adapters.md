@@ -210,12 +210,15 @@ configured receipt client or the public client built from `transport` for both r
   same mined block by hash and number. The receipt must report success.
 - The transaction must include the plan's chain ID and match the step's sender, recipient, exact
   calldata bytes, and value. Hex letter case does not matter. Contract creation cannot match.
-  The viem, Privy, and EIP-5792 adapters and ethers JSON-RPC providers require the raw transaction
-  to include `chainId`, even for legacy transactions. They check the raw status and hex quantities
-  before conversion. With ethers providers that do not expose JSON-RPC `send`, the adapter can
-  check only the typed results of `getTransaction` and `getTransactionReceipt`.
+  All adapters check the raw status and hex quantities before conversion. The RPC transaction
+  must include `chainId`, even for legacy transactions.
 - A failed lookup, missing or malformed evidence, or a mismatch returns `ConfirmationError` before
   any gas estimate or broadcast. Only earlier verified steps appear in `execution.completed`.
+
+For ethers, a nonempty prefix requires a provider with JSON-RPC `send`, such as `BrowserProvider`
+or `JsonRpcProvider`. A provider that exposes only normalized results, such as `FallbackProvider`,
+cannot supply the raw fields. The adapter returns `ConfirmationError` without querying individual
+backends outside the provider's quorum. Fresh sends and empty prefixes still work.
 
 For EIP-5792, a sequential prefix can precede a batch of the remaining calls. A wallet-built
 transaction that wraps calls, or one hash shared by multiple steps, cannot verify those calls

@@ -10,7 +10,7 @@ import {
 } from 'viem';
 import { getBlock, waitForTransactionReceipt, watchBlockNumber } from 'viem/actions';
 
-import { decodeRpcResumeEvidence, matchesCall, verifyResume } from './adapters.js';
+import { matchesCall, verifyResume } from './adapters.js';
 import { ConfirmationError, type ExecutionFailureContext } from './errors.js';
 import type { ExecutionPlan, ExecutionResumeState } from './types.js';
 
@@ -80,14 +80,12 @@ export function verifyViemResume(
   plan: ExecutionPlan,
   resume: ExecutionResumeState | undefined,
 ) {
-  return verifyResume(plan, resume, async (hash) => {
-    // Check the RPC fields before viem's formatters coerce status and quantities.
-    const [transaction, receipt] = await Promise.all([
+  return verifyResume(plan, resume, (hash) =>
+    Promise.all([
       client.request({ method: 'eth_getTransactionByHash', params: [hash] }),
       client.request({ method: 'eth_getTransactionReceipt', params: [hash] }),
-    ]);
-    return decodeRpcResumeEvidence(transaction, receipt);
-  });
+    ]),
+  );
 }
 
 /**

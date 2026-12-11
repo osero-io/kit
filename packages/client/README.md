@@ -346,7 +346,7 @@ Resuming sends every step after the confirmed prefix, starting with the step tha
 
 `deserializeExecutionResumeState` checks the shape of the state. `resumeExecutionPlan(plan, state)` checks plan and step IDs, order, operations, and hash consistency offline and returns the pending steps.
 
-Before skipping any steps, `sendWith` fetches each transaction and its successful receipt on the plan's chain. Each step needs a distinct effective hash (the replacement hash after repricing) and a transaction matching its sender, recipient, calldata bytes, and value. Missing or inconsistent evidence returns `ConfirmationError` before gas estimation or broadcast.
+Before skipping any steps, `sendWith` fetches each transaction and its successful receipt on the plan's chain. Each step needs a distinct effective hash (the replacement hash after repricing) and a transaction matching its sender, recipient, calldata bytes, and value. Missing or inconsistent evidence returns `ConfirmationError` before gas estimation or broadcast. With ethers, resuming a nonempty prefix requires a provider with raw JSON-RPC `send` such as `BrowserProvider` or `JsonRpcProvider`. `FallbackProvider` cannot supply this evidence.
 
 A wallet-built EIP-5792 batch can share one hash across several steps. That hash cannot verify the individual calls. If the batch already confirmed, keep its result or the completed steps from a progress error and reconcile with the wallet. Do not resend the batch. See [Resuming](../../docs/osero-sdk/adapters.md#resuming).
 
