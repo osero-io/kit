@@ -11,8 +11,7 @@ import { vi } from 'vitest';
 
 import {
   defineAdapterContract,
-  mockResumeTransaction,
-  viemResumeReceipt,
+  mockResumeRpc,
   type AdapterContractFactory,
   type AdapterFault,
 } from './lib/_testing.js';
@@ -29,15 +28,14 @@ type ReceiptWaitInput = {
 const actions = vi.hoisted(() => ({
   estimateGas: vi.fn<(...args: unknown[]) => Promise<bigint>>(),
   getBlock: vi.fn<(_client: unknown, input: unknown) => Promise<unknown>>(),
-  getTransaction: vi.fn<(_client: unknown, input: { readonly hash: Hex }) => Promise<unknown>>(),
-  getTransactionReceipt:
-    vi.fn<(_client: unknown, input: { readonly hash: Hex }) => Promise<unknown>>(),
   sendTransaction: vi.fn<(...args: unknown[]) => Promise<Hex>>(),
   waitForTransactionReceipt:
     vi.fn<(_client: unknown, input: ReceiptWaitInput) => Promise<unknown>>(),
 }));
 
 vi.mock('viem/actions', () => actions);
+
+const resumeRpc = mockResumeRpc();
 
 const ACCOUNT = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' as const;
 const TARGET = '0x2222222222222222222222222222222222222222' as const;
@@ -51,6 +49,7 @@ function wallet(account: `0x${string}`, chainId: number): WalletClient {
   const chain: Chain = chainId === 1 ? mainnet : base;
   return {
     account: { address: account, type: 'json-rpc' },
+    request: resumeRpc.request,
     chain,
   } as unknown as WalletClient;
 }
@@ -68,9 +67,7 @@ function resetActions(): void {
     effectiveGasPrice: 2n,
   }));
   actions.getBlock.mockReset().mockResolvedValue({ transactions: [] });
-  actions.getTransactionReceipt
-    .mockReset()
-    .mockImplementation(async (_client, input) => viemResumeReceipt(input.hash));
+  resumeRpc.reset();
 }
 
 async function successfulReceipt(_client: unknown, input: ReceiptWaitInput) {
@@ -123,9 +120,7 @@ function injectViemFault(fault: AdapterFault, step: number): void {
     return;
   }
   if (fault.stage === 'resume-receipt') {
-    actions.getTransactionReceipt.mockImplementation(async (_client, input) =>
-      viemResumeReceipt(input.hash, fault),
-    );
+    resumeRpc.fail(fault);
     return;
   }
   nth(actions.waitForTransactionReceipt, successfulReceipt, async (client, input) => {
@@ -141,15 +136,11 @@ function injectViemFault(fault: AdapterFault, step: number): void {
 const factory: AdapterContractFactory = (configuration = {}) => {
   resetActions();
   const valueWallet = wallet(configuration.account ?? ACCOUNT, configuration.chainId ?? 8453);
-  const resumeTransaction = mockResumeTransaction();
-  actions.getTransaction
-    .mockReset()
-    .mockImplementation((_client, input) => resumeTransaction(input.hash));
   return {
     broadcast: actions.sendTransaction,
-    resumeTransaction,
+    resumeTransaction: resumeRpc.transaction,
     estimateGas: actions.estimateGas,
-    resumeReceiptLookup: actions.getTransactionReceipt,
+    resumeReceiptLookup: resumeRpc.receipt,
     performs: { estimate: true },
     fail: (fault, step = 1) => injectViemFault(fault, step),
     execute(valuePlan, form, confirmations, extra) {

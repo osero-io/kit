@@ -1,4 +1,4 @@
-import { getAddress } from 'viem';
+import { getAddress, numberToHex } from 'viem';
 import type { Mock } from 'vitest';
 import { vi } from 'vitest';
 
@@ -270,15 +270,16 @@ const CONTRACT_ACCOUNT_LOWER = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' as c
 const CONTRACT_ACCOUNT = getAddress(CONTRACT_ACCOUNT_LOWER);
 const CONTRACT_TARGET = '0x2222222222222222222222222222222222222222' as const;
 
-export function viemResumeReceipt(
+function viemResumeReceipt(
   hash: string,
   fault?: Extract<AdapterFault, { stage: 'resume-receipt' }>,
 ) {
   if (fault?.kind === 'unavailable') throw new Error('receipt not found');
   const receipt = {
-    status: fault?.kind === 'reverted' ? 'reverted' : 'success',
+    status: fault?.kind === 'reverted' ? '0x0' : '0x1',
     transactionHash: hash,
     blockHash: TEST_DESTINATION_TRANSACTION_HASH,
+    blockNumber: '0x7b',
   };
   if (fault?.kind === 'malformed') return { ...receipt, transactionHash: 1 };
   if (fault?.kind === 'mismatched')
@@ -286,11 +287,12 @@ export function viemResumeReceipt(
   return receipt;
 }
 
-export function resumeTransaction(hash: string) {
+function resumeTransaction(hash: string) {
   return {
     hash,
     chainId: 8453,
     blockHash: TEST_DESTINATION_TRANSACTION_HASH,
+    blockNumber: 123n,
     from: CONTRACT_ACCOUNT_LOWER,
     to: CONTRACT_TARGET,
     input: '0x1234',
@@ -302,6 +304,40 @@ export function mockResumeTransaction() {
   return vi.fn<(hash: string) => Promise<Record<string, unknown> | null>>(async (hash) =>
     resumeTransaction(hash),
   );
+}
+
+export function mockResumeRpc() {
+  const transaction = mockResumeTransaction();
+  const receipt = vi.fn<(hash: string) => Promise<unknown>>(async (hash) =>
+    viemResumeReceipt(hash),
+  );
+  const request = async ({ method, params: [hash] }: { method: string; params: [string] }) => {
+    if (method === 'eth_getTransactionReceipt') return receipt(hash);
+    if (method !== 'eth_getTransactionByHash') throw new Error('unexpected RPC');
+    const mined = await transaction(hash);
+    if (mined === null) return null;
+    return {
+      ...mined,
+      value: typeof mined.value === 'bigint' ? numberToHex(mined.value) : mined.value,
+      chainId: typeof mined.chainId === 'number' ? numberToHex(mined.chainId) : mined.chainId,
+      blockNumber:
+        typeof mined.blockNumber === 'bigint' ? numberToHex(mined.blockNumber) : mined.blockNumber,
+    };
+  };
+  return {
+    request,
+    transaction,
+    receipt,
+    reset(input = '0x1234') {
+      transaction
+        .mockReset()
+        .mockImplementation(async (hash) => ({ ...resumeTransaction(hash), input }));
+      receipt.mockReset();
+    },
+    fail(fault: Extract<AdapterFault, { stage: 'resume-receipt' }>) {
+      receipt.mockImplementation(async (hash) => viemResumeReceipt(hash, fault));
+    },
+  };
 }
 
 function contractPlan(quoteExpiresAt?: string): ExecutionPlan {
@@ -889,6 +925,9 @@ export function defineAdapterContract(name: string, factory: AdapterContractFact
         ['malformed value', { value: '0' }],
         ['missing chain', { chainId: undefined }],
         ['pending transaction', { blockHash: null }],
+        ['pending block number', { blockNumber: null }],
+        ['conflicting block number', { blockNumber: 122n }],
+        ['missing block number', { blockNumber: undefined }],
         ['different block', { blockHash: TEST_SOURCE_TRANSACTION_HASH }],
         ['missing transaction', null],
       ] as const)(

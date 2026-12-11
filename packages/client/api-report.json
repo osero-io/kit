@@ -26,7 +26,7 @@
     "dist/lib/actions/index.d.ts": "c67c8f0965e530f156fc1e15042200044dbfa4e17d732a3e40a0f12dace025e7",
     "dist/lib/actions/prepareSwap.d.ts": "71d4cd1aeecf8b7c7eaa8bd9cbba0495820462aedf525c271f78537861e8eb7a",
     "dist/lib/actions/quoteSwap.d.ts": "0e53aa33a034161ff9b1d7b481eab790bec082d9ddca20731a4863653a1fa4b1",
-    "dist/lib/adapters.d.ts": "d3407a7733677db65f2ce4d1c0c8ff7742d06599bb31198813e4e38b8d2b48b9",
+    "dist/lib/adapters.d.ts": "a3e1a5d801065a77f290d51548d6438cb47164a38ae0c878ad4481c013d7e8bb",
     "dist/lib/addresses.d.ts": "029395ff4e9aca2abd9bd0de7f009359015e247351fb757ad2082d0d114abd93",
     "dist/lib/allowance.d.ts": "3c9bcd9d584c89fbf64525c56dceb044c9365c43956e4cdd64322049a7b51906",
     "dist/lib/api.d.ts": "92851ccd40272c696d6a5e98aa26618bf3007b22f7a344891bc3276e473e2f80",

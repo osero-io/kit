@@ -514,6 +514,54 @@ describe.each(WAITERS)('viem adapter with multiple confirmations against %s', (_
   );
 });
 
+it.each([
+  ['receipt status', {}, { status: ['0x1'] }],
+  ['transaction value', { value: [] }, {}],
+  ['chain ID', { chainId: [numberToHex(base.id)] }, {}],
+  ['transaction block', { blockNumber: [numberToHex(START_BLOCK)] }, {}],
+  ['receipt block', {}, { blockNumber: [numberToHex(START_BLOCK)] }],
+] as const)(
+  'rejects a malformed RPC %s before estimating or sending',
+  async (_field, tx, receipt) => {
+    const built = createExecutionPlan({ steps: plan().steps });
+    if (built.isErr()) throw built.error;
+    const { transactions: confirmed } = singleTransactionResultForPlan(built.value, ORIGINAL);
+    const transaction = rpcTransaction(ORIGINAL, SUBMITTED_AS_MINED, START_BLOCK);
+    const methods: string[] = [];
+    const wallet = createWalletClient({
+      chain: base,
+      account: ACCOUNT,
+      transport: custom(
+        {
+          request: async ({ method }: { method: string }) => {
+            methods.push(method);
+            if (method === 'eth_getTransactionByHash') return { ...transaction, ...tx };
+            if (method === 'eth_getTransactionReceipt')
+              return {
+                transactionHash: ORIGINAL,
+                blockNumber: transaction.blockNumber,
+                blockHash: transaction.blockHash,
+                status: '0x1',
+                logs: [],
+                ...receipt,
+              };
+            throw new Error('unexpected RPC');
+          },
+        },
+        { retryCount: 0 },
+      ),
+    });
+
+    const result = await sendWith(wallet, built.value, {
+      resume: { planId: built.value.id, confirmed },
+    });
+
+    expect(result.isErr() && result.error).toBeInstanceOf(ConfirmationError);
+    expect(methods).not.toContain('eth_estimateGas');
+    expect(methods).not.toContain('eth_sendTransaction');
+  },
+);
+
 it.each([REPRICED, OTHER_CALL])(
   'checks a repriced resume through the Privy transport with input $input',
   async (mined) => {

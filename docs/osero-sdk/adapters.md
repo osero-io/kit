@@ -207,9 +207,11 @@ After repricing this is the replacement hash, even when `submittedHash` differs.
 configured receipt client or the public client built from `transport` for both reads.
 
 - Each step needs a distinct transaction hash. Both responses must identify that hash and the
-  same mined block, and the receipt must report success.
+  same mined block by hash and number. The receipt must report success.
 - The transaction must include the plan's chain ID and match the step's sender, recipient, exact
   calldata bytes, and value. Hex letter case does not matter. Contract creation cannot match.
+  The viem, Privy, and EIP-5792 adapters require the RPC transaction to include `chainId`, even
+  for legacy transactions. They check the raw status and hex quantities before conversion.
 - A failed lookup, missing or malformed evidence, or a mismatch returns `ConfirmationError` before
   any gas estimate or broadcast. Only earlier verified steps appear in `execution.completed`.
 

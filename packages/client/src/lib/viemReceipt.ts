@@ -8,13 +8,7 @@ import {
   type Transport,
   type WatchBlockNumberParameters,
 } from 'viem';
-import {
-  getBlock,
-  getTransaction,
-  getTransactionReceipt,
-  waitForTransactionReceipt,
-  watchBlockNumber,
-} from 'viem/actions';
+import { getBlock, waitForTransactionReceipt, watchBlockNumber } from 'viem/actions';
 
 import { matchesCall, verifyResume } from './adapters.js';
 import { ConfirmationError, type ExecutionFailureContext } from './errors.js';
@@ -81,22 +75,41 @@ function observeBlockTransactions(
 
 type ClientLike = Client<Transport, Chain | undefined>;
 
+function rpcQuantity(value: unknown): bigint {
+  if (typeof value !== 'string' || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value)) {
+    throw new TypeError('Expected a hex RPC quantity in the resume proof');
+  }
+  return BigInt(value);
+}
+
 export function verifyViemResume(
   client: ClientLike,
   plan: ExecutionPlan,
   resume: ExecutionResumeState | undefined,
 ) {
   return verifyResume(plan, resume, async (hash) => {
+    // Check the RPC fields before viem's formatters coerce status and quantities.
     const [transaction, receipt] = await Promise.all([
-      getTransaction(client, { hash }),
-      getTransactionReceipt(client, { hash }),
+      client.request({ method: 'eth_getTransactionByHash', params: [hash] }),
+      client.request({ method: 'eth_getTransactionReceipt', params: [hash] }),
     ]);
+    if (transaction === null || receipt === null) return null;
     return {
-      transaction,
+      transaction: {
+        hash: transaction.hash,
+        blockHash: transaction.blockHash,
+        blockNumber: rpcQuantity(transaction.blockNumber),
+        chainId: rpcQuantity(transaction.chainId),
+        from: transaction.from,
+        to: transaction.to,
+        input: transaction.input,
+        value: rpcQuantity(transaction.value),
+      },
       receipt: {
-        success: receipt.status === 'success',
+        success: receipt.status === '0x1',
         hash: receipt.transactionHash,
         blockHash: receipt.blockHash,
+        blockNumber: rpcQuantity(receipt.blockNumber),
       },
     };
   });

@@ -42,16 +42,18 @@ function makeHarness(account: `0x${string}` = ACCOUNT, chainId = 8453): EthersHa
   const getTransaction = async (transactionHash: string) => {
     const transaction = await resumeTransaction(transactionHash);
     if (transaction === null) return null;
-    const { input, chainId: minedChain, ...rest } = transaction;
+    const { input, chainId: minedChain, blockNumber, ...rest } = transaction;
     return {
       ...rest,
       data: input,
+      blockNumber: typeof blockNumber === 'bigint' ? Number(blockNumber) : blockNumber,
       chainId: typeof minedChain === 'number' ? BigInt(minedChain) : minedChain,
     };
   };
   const getTransactionReceipt = mockFn(async (transactionHash: string) => ({
     hash: transactionHash,
     blockHash: TEST_DESTINATION_TRANSACTION_HASH,
+    blockNumber: 123,
     status: 1,
   }));
   const estimateGas = mockFn(async () => 100n);
@@ -161,10 +163,25 @@ const factory: AdapterContractFactory = (configuration = {}) => {
         state.getTransactionReceipt.mockImplementation(async (transactionHash: string) => {
           if (fault.kind === 'unavailable') return null;
           if (fault.kind === 'malformed')
-            return { status: 1, hash: 1, blockHash: TEST_DESTINATION_TRANSACTION_HASH };
+            return {
+              status: 1,
+              hash: 1,
+              blockHash: TEST_DESTINATION_TRANSACTION_HASH,
+              blockNumber: 123,
+            };
           if (fault.kind === 'mismatched')
-            return { status: 1, hash: hash(100), blockHash: TEST_DESTINATION_TRANSACTION_HASH };
-          return { hash: transactionHash, status: 0, blockHash: TEST_DESTINATION_TRANSACTION_HASH };
+            return {
+              status: 1,
+              hash: hash(100),
+              blockHash: TEST_DESTINATION_TRANSACTION_HASH,
+              blockNumber: 123,
+            };
+          return {
+            hash: transactionHash,
+            status: 0,
+            blockHash: TEST_DESTINATION_TRANSACTION_HASH,
+            blockNumber: 123,
+          };
         });
       }
     },

@@ -257,11 +257,20 @@ function executePlan(
         provider.getTransaction(hash),
         provider.getTransactionReceipt(hash),
       ]);
-      if (transaction === null || receipt === null) return null;
+      if (
+        transaction === null ||
+        receipt === null ||
+        transaction.blockNumber === null ||
+        !Number.isSafeInteger(transaction.blockNumber) ||
+        !Number.isSafeInteger(receipt.blockNumber)
+      ) {
+        return null;
+      }
       return {
         transaction: {
           hash: transaction.hash,
           blockHash: transaction.blockHash,
+          blockNumber: BigInt(transaction.blockNumber),
           chainId: transaction.chainId,
           from: transaction.from,
           to: transaction.to,
@@ -272,6 +281,7 @@ function executePlan(
           success: receipt.status === 1,
           hash: receipt.hash,
           blockHash: receipt.blockHash,
+          blockNumber: BigInt(receipt.blockNumber),
         },
       };
     }).andThen((resume) => {

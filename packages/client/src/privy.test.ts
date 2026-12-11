@@ -5,8 +5,7 @@ import { type Mock, vi } from 'vitest';
 
 import {
   defineAdapterContract,
-  mockResumeTransaction,
-  viemResumeReceipt,
+  mockResumeRpc,
   mockFn,
   type AdapterContractFactory,
   type AdapterFault,
@@ -26,14 +25,13 @@ type ReceiptWaitInput = {
 
 const actions = vi.hoisted(() => ({
   getBlock: vi.fn<(_client: unknown, input: unknown) => Promise<unknown>>(),
-  getTransaction: vi.fn<(_client: unknown, input: { readonly hash: Hex }) => Promise<unknown>>(),
-  getTransactionReceipt:
-    vi.fn<(_client: unknown, input: { readonly hash: Hex }) => Promise<unknown>>(),
   waitForTransactionReceipt:
     vi.fn<(_client: unknown, input: ReceiptWaitInput) => Promise<unknown>>(),
 }));
 
 vi.mock('viem/actions', () => actions);
+
+const resumeRpc = mockResumeRpc();
 
 const ACCOUNT = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' as const;
 const TARGET = '0x2222222222222222222222222222222222222222' as const;
@@ -64,6 +62,7 @@ function makePrivy(): PrivyHarnessState {
 function receiptClient(chainId: number): PublicClient {
   return {
     chain: chainId === 1 ? mainnet : base,
+    request: resumeRpc.request,
   } as unknown as PublicClient;
 }
 
@@ -76,9 +75,7 @@ function resetReceipts(): void {
     effectiveGasPrice: 2n,
   }));
   actions.getBlock.mockReset().mockResolvedValue({ transactions: [] });
-  actions.getTransactionReceipt
-    .mockReset()
-    .mockImplementation(async (_client, input) => viemResumeReceipt(input.hash));
+  resumeRpc.reset();
 }
 
 /** Injects one failure into the Privy harness for the shared adapter contract. */
@@ -98,9 +95,7 @@ function injectPrivyFault(state: PrivyHarnessState, fault: AdapterFault, step: n
     return;
   }
   if (fault.stage === 'resume-receipt') {
-    actions.getTransactionReceipt.mockImplementation(async (_client, input) =>
-      viemResumeReceipt(input.hash, fault),
-    );
+    resumeRpc.fail(fault);
     return;
   }
   let waited = 0;
@@ -129,14 +124,10 @@ const factory: AdapterContractFactory = (configuration = {}) => {
     id: 'wallet-1',
     address: configuration.account ?? ACCOUNT,
   };
-  const resumeTransaction = mockResumeTransaction();
-  actions.getTransaction
-    .mockReset()
-    .mockImplementation((_client, input) => resumeTransaction(input.hash));
   return {
     broadcast: state.sendTransaction,
-    resumeTransaction,
-    resumeReceiptLookup: actions.getTransactionReceipt,
+    resumeTransaction: resumeRpc.transaction,
+    resumeReceiptLookup: resumeRpc.receipt,
     // Privy selects gas inside its Wallet API; the SDK performs no estimate.
     performs: { estimate: false },
     // APIUserAbortError is a client-side abort, not a refusal by the wallet.

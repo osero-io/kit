@@ -138,13 +138,15 @@ export function matchesCall(
 type ResumeEvidence = {
   readonly transaction: MinedCall & {
     readonly hash: string;
-    readonly chainId?: number | bigint;
+    readonly chainId: bigint;
     readonly blockHash: string | null;
+    readonly blockNumber: bigint;
   };
   readonly receipt: {
     readonly success: boolean;
     readonly hash: string;
     readonly blockHash: string;
+    readonly blockNumber: bigint;
   };
 };
 
@@ -160,7 +162,9 @@ function provesStep(
     typeof receipt.blockHash === 'string' &&
     /^0x[0-9a-fA-F]{64}$/.test(receipt.blockHash) &&
     sameHex(transaction.blockHash, receipt.blockHash) &&
-    (transaction.chainId === step.chainId || transaction.chainId === BigInt(step.chainId)) &&
+    transaction.blockNumber >= 0n &&
+    transaction.blockNumber === receipt.blockNumber &&
+    transaction.chainId === BigInt(step.chainId) &&
     matchesCall(transaction, step)
   );
 }

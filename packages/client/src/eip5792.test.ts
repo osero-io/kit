@@ -12,9 +12,7 @@ import { vi } from 'vitest';
 import { sendWith, supportsAtomicBatch } from './eip5792.js';
 import {
   defineAdapterContract,
-  mockResumeTransaction,
-  resumeTransaction as transactionFixture,
-  viemResumeReceipt,
+  mockResumeRpc,
   type AdapterContractFactory,
   type AdapterFault,
 } from './lib/_testing.js';
@@ -54,9 +52,6 @@ const actions = vi.hoisted(() => ({
   estimateGas: vi.fn<(...args: unknown[]) => Promise<bigint>>(),
   getCapabilities: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   getBlock: vi.fn<(_client: unknown, input: unknown) => Promise<unknown>>(),
-  getTransaction: vi.fn<(_client: unknown, input: { readonly hash: Hex }) => Promise<unknown>>(),
-  getTransactionReceipt:
-    vi.fn<(_client: unknown, input: { readonly hash: Hex }) => Promise<unknown>>(),
   sendCalls: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   sendTransaction: vi.fn<(...args: unknown[]) => Promise<Hex>>(),
   waitForCallsStatus: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -65,6 +60,8 @@ const actions = vi.hoisted(() => ({
 }));
 
 vi.mock('viem/actions', () => actions);
+
+const resumeRpc = mockResumeRpc();
 
 const ACCOUNT = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' as const;
 const OTHER_ACCOUNT = '0x3333333333333333333333333333333333333333' as const;
@@ -79,6 +76,7 @@ function wallet(account: `0x${string}` = ACCOUNT, chainId = 8453): WalletClient 
   const chain: Chain = chainId === 1 ? mainnet : base;
   return {
     account: { address: account, type: 'json-rpc' },
+    request: resumeRpc.request,
     chain,
   } as unknown as WalletClient;
 }
@@ -95,17 +93,11 @@ function receipt(transactionHash: Hex, status: 'success' | 'reverted' = 'success
 
 function resetActions(): void {
   actions.estimateGas.mockReset().mockResolvedValue(100n);
-  actions.getTransaction.mockReset().mockImplementation(async (_client, input) => ({
-    ...transactionFixture(input.hash),
-    input: '0x01',
-  }));
   actions.getCapabilities.mockReset().mockResolvedValue({
     atomic: { status: 'unsupported' },
   });
   actions.getBlock.mockReset().mockResolvedValue({ transactions: [] });
-  actions.getTransactionReceipt
-    .mockReset()
-    .mockImplementation(async (_client, input) => viemResumeReceipt(input.hash));
+  resumeRpc.reset('0x01');
   actions.sendCalls.mockReset().mockResolvedValue({ id: BATCH_ID });
   actions.sendTransaction
     .mockReset()
@@ -206,9 +198,7 @@ function injectViemFault(fault: AdapterFault, step: number): void {
     return;
   }
   if (fault.stage === 'resume-receipt') {
-    actions.getTransactionReceipt.mockImplementation(async (_client, input) =>
-      viemResumeReceipt(input.hash, fault),
-    );
+    resumeRpc.fail(fault);
     return;
   }
   nth(actions.waitForTransactionReceipt, successfulReceipt, async (client, input) => {
@@ -226,15 +216,12 @@ const factory: AdapterContractFactory = (configuration = {}) => {
   resetActions();
   actions.getCapabilities.mockResolvedValue({ atomic: { status: 'unsupported' } });
   const valueWallet = wallet(configuration.account ?? ACCOUNT, configuration.chainId ?? 8453);
-  const resumeTransaction = mockResumeTransaction();
-  actions.getTransaction
-    .mockReset()
-    .mockImplementation((_client, input) => resumeTransaction(input.hash));
+  resumeRpc.reset();
   return {
     broadcast: actions.sendTransaction,
-    resumeTransaction,
+    resumeTransaction: resumeRpc.transaction,
     estimateGas: actions.estimateGas,
-    resumeReceiptLookup: actions.getTransactionReceipt,
+    resumeReceiptLookup: resumeRpc.receipt,
     // The EIP-5792 preflight verifies the proof, then the viem fallback verifies it again.
     resumeReceiptLookupsPerStep: 2,
     performs: { estimate: true },
@@ -1185,7 +1172,7 @@ describe('eip5792 batch identity and resume', () => {
     if (derived.isErr()) throw derived.error;
     expect(derived.value).toEqual(resumeFirstStep(valuePlan));
     actions.sendCalls.mockClear();
-    actions.getTransactionReceipt.mockClear();
+    resumeRpc.receipt.mockClear();
 
     const resumed = await sendWith(valueWallet, valuePlan, { resume: derived.value });
 
@@ -1198,7 +1185,7 @@ describe('eip5792 batch identity and resume', () => {
       ]);
     }
     // The confirmed prefix was re-verified and only the two pending steps were batched.
-    expect(actions.getTransactionReceipt).toHaveBeenCalledOnce();
+    expect(resumeRpc.receipt).toHaveBeenCalledOnce();
     expect(actions.sendCalls).toHaveBeenCalledOnce();
     expect(actions.sendCalls).toHaveBeenCalledWith(
       expect.anything(),
