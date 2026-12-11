@@ -405,7 +405,8 @@ function failedStepProvablyNotExecuted(error: OseroError, stage: unknown): boole
  *
  * Every bundled adapter attaches the confirmed prefix, with receipt evidence, to
  * the error it returns. This turns that evidence into the `resume` option for
- * the next `sendWith` call, which re-verifies each receipt before skipping it.
+ * the next `sendWith` call, which verifies each transaction and its receipt
+ * before skipping the corresponding step.
  *
  * It fails rather than guesses:
  *

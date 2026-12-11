@@ -8,6 +8,7 @@ import type {
   OseroApiTransferStatus,
 } from './api.js';
 import { CHAINS, type OseroChainId } from './chains.js';
+import { ConfirmationError } from './errors.js';
 import { OseroClient, type OseroPublicClient } from './OseroClient.js';
 import {
   createExecutionPlan,
@@ -216,10 +217,15 @@ export type AdapterFault =
       readonly stage: 'receipt';
       readonly kind: 'timeout' | 'revert' | 'cancelled' | 'replaced' | 'repriced';
     }
-  | { readonly stage: 'resume-receipt'; readonly kind: 'reverted' | 'unavailable' };
+  | {
+      readonly stage: 'resume-receipt';
+      readonly kind: 'reverted' | 'unavailable' | 'malformed' | 'mismatched';
+    };
 
 export type AdapterContractHarness = {
   readonly broadcast: unknown;
+  readonly estimateGas?: unknown;
+  readonly resumeTransaction: ReturnType<typeof mockResumeTransaction>;
   /** Spy on the receipt lookup used to verify a resume proof. */
   readonly resumeReceiptLookup?: unknown;
   /** Receipt lookups one resumed step costs. Defaults to 1. */
@@ -264,6 +270,40 @@ const CONTRACT_ACCOUNT_LOWER = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' as c
 const CONTRACT_ACCOUNT = getAddress(CONTRACT_ACCOUNT_LOWER);
 const CONTRACT_TARGET = '0x2222222222222222222222222222222222222222' as const;
 
+export function viemResumeReceipt(
+  hash: string,
+  fault?: Extract<AdapterFault, { stage: 'resume-receipt' }>,
+) {
+  if (fault?.kind === 'unavailable') throw new Error('receipt not found');
+  const receipt = {
+    status: fault?.kind === 'reverted' ? 'reverted' : 'success',
+    transactionHash: hash,
+    blockHash: TEST_DESTINATION_TRANSACTION_HASH,
+  };
+  if (fault?.kind === 'malformed') return { ...receipt, transactionHash: 1 };
+  if (fault?.kind === 'mismatched')
+    return { ...receipt, transactionHash: TEST_DESTINATION_TRANSACTION_HASH };
+  return receipt;
+}
+
+export function resumeTransaction(hash: string) {
+  return {
+    hash,
+    chainId: 8453,
+    blockHash: TEST_DESTINATION_TRANSACTION_HASH,
+    from: CONTRACT_ACCOUNT_LOWER,
+    to: CONTRACT_TARGET,
+    input: '0x1234',
+    value: 0n,
+  };
+}
+
+export function mockResumeTransaction() {
+  return vi.fn<(hash: string) => Promise<Record<string, unknown> | null>>(async (hash) =>
+    resumeTransaction(hash),
+  );
+}
+
 function contractPlan(quoteExpiresAt?: string): ExecutionPlan {
   const steps = ['one', 'two'].map((id) => {
     const result = createTransactionRequest({
@@ -283,6 +323,11 @@ function contractPlan(quoteExpiresAt?: string): ExecutionPlan {
   });
   if (result.isErr()) throw result.error;
   return result.value;
+}
+
+function expectNoSubmission(harness: AdapterContractHarness) {
+  expect(harness.broadcast).not.toHaveBeenCalled();
+  if (harness.performs?.estimate) expect(harness.estimateGas).not.toHaveBeenCalled();
 }
 
 export function defineAdapterContract(name: string, factory: AdapterContractFactory): void {
@@ -831,7 +876,127 @@ export function defineAdapterContract(name: string, factory: AdapterContractFact
         expect(() => JSON.stringify(failed.error)).not.toThrow();
       });
 
-      it.each(['reverted', 'unavailable'] as const)(
+      it.each([
+        ['sender', { from: CONTRACT_TARGET }],
+        ['recipient', { to: CONTRACT_ACCOUNT_LOWER }],
+        ['calldata', { input: '0x123400' }],
+        ['value', { value: 1n }],
+        ['chain', { chainId: 1 }],
+        ['hash', { hash: TEST_DESTINATION_TRANSACTION_HASH }],
+        ['contract creation', { to: null }],
+        ['missing input', { input: undefined }],
+        ['malformed sender', { from: 123 }],
+        ['malformed value', { value: '0' }],
+        ['missing chain', { chainId: undefined }],
+        ['pending transaction', { blockHash: null }],
+        ['different block', { blockHash: TEST_SOURCE_TRANSACTION_HASH }],
+        ['missing transaction', null],
+      ] as const)(
+        'rejects a successful receipt with a mismatched or unavailable transaction (%s)',
+        async (_field, change) => {
+          const plan = contractPlan();
+          const { transactions: confirmed } = singleTransactionResultForPlan(
+            plan,
+            TEST_SOURCE_TRANSACTION_HASH,
+          );
+          const harness = factory();
+          harness.resumeTransaction.mockResolvedValue(
+            change === null
+              ? null
+              : { ...resumeTransaction(TEST_SOURCE_TRANSACTION_HASH), ...change },
+          );
+
+          const result = await harness.execute(plan, 'direct', undefined, {
+            resume: { planId: plan.id, confirmed },
+          });
+
+          expect(result.isErr() && result.error).toBeInstanceOf(ConfirmationError);
+          expect(result.isErr() && result.error).toMatchObject({
+            execution: {
+              stage: 'confirmation',
+              stepId: 'one',
+              hash: TEST_SOURCE_TRANSACTION_HASH,
+              completed: [],
+            },
+          });
+          expectNoSubmission(harness);
+        },
+      );
+
+      it('verifies every effective hash in a complete repriced prefix', async () => {
+        const [first, second] = contractPlan().steps;
+        const built = createExecutionPlan({
+          steps: [first!, { ...second!, data: '0xabcd', value: 42n }],
+        });
+        if (built.isErr()) throw built.error;
+        const plan = built.value;
+        const original = await harnessWithFault({ stage: 'receipt', kind: 'repriced' }).execute(
+          plan,
+          'direct',
+        );
+        if (original.isErr()) throw original.error;
+        const confirmed = original.value.transactions;
+        expect(confirmed[0]!.hash).not.toBe(confirmed[0]!.submittedHash);
+        const harness = factory();
+        harness.resumeTransaction.mockImplementation(async (hash) =>
+          hash === confirmed[1]!.hash
+            ? { ...resumeTransaction(hash), input: '0xABCD', value: 42n }
+            : resumeTransaction(hash),
+        );
+        const result = await harness.execute(plan, 'curried', undefined, {
+          resume: { planId: plan.id, confirmed },
+        });
+
+        expect(result.isOk() && result.value).toEqual(original.value);
+        expect(harness.resumeTransaction.mock.calls).toEqual(confirmed.map(({ hash }) => [hash]));
+        expectNoSubmission(harness);
+      });
+
+      it.each(['unavailable', 'mismatched'])(
+        'keeps only verified steps when the final transaction is %s',
+        async (kind) => {
+          const plan = contractPlan();
+          const original = await factory().execute(plan, 'direct');
+          if (original.isErr()) throw original.error;
+          const confirmed = original.value.transactions;
+          const harness = factory();
+          harness.resumeTransaction.mockResolvedValueOnce(resumeTransaction(confirmed[0]!.hash));
+          if (kind === 'unavailable') {
+            harness.resumeTransaction.mockRejectedValueOnce(new Error('transaction not found'));
+          } else {
+            harness.resumeTransaction.mockResolvedValueOnce({
+              ...resumeTransaction(confirmed[1]!.hash),
+              input: '0xffff',
+            });
+          }
+
+          const result = await harness.execute(plan, 'direct', undefined, {
+            resume: { planId: plan.id, confirmed },
+          });
+
+          expect(result.isErr() && result.error).toMatchObject({
+            code: 'CONFIRMATION_FAILED',
+            execution: { stepId: 'two', completed: [confirmed[0]] },
+          });
+          expectNoSubmission(harness);
+        },
+      );
+
+      it('requires distinct hashes even for identical calls', async () => {
+        const plan = contractPlan();
+        const first = singleTransactionResultForPlan(plan, TEST_SOURCE_TRANSACTION_HASH)
+          .transactions[0]!;
+        const second = { ...first, stepIndex: 1, stepId: 'two' };
+        const harness = factory();
+        const result = await harness.execute(plan, 'direct', undefined, {
+          resume: { planId: plan.id, confirmed: [first, second] },
+        });
+
+        expect(result.isErr() && result.error).toBeInstanceOf(ConfirmationError);
+        expectNoSubmission(harness);
+      });
+
+      it.each(['reverted', 'unavailable', 'malformed', 'mismatched'] as const)(
         'sends nothing when the resume proof receipt is %s',
         async (kind) => {
           const failed = await failedAfterFirstStep();
@@ -857,7 +1022,7 @@ export function defineAdapterContract(name: string, factory: AdapterContractFact
               });
             }
           }
-          expect(harness.broadcast).not.toHaveBeenCalled();
+          expectNoSubmission(harness);
         },
       );
 

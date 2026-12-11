@@ -1,6 +1,7 @@
 import type { Hex } from 'viem';
 
 import {
+  ConfirmationError,
   ProgressCallbackError,
   UnsupportedCapabilityError,
   type CompletedExecutionStep,
@@ -8,19 +9,20 @@ import {
   type ExecutionStage,
 } from './errors.js';
 import { resumeExecutionPlan } from './plan.js';
-import { err, ok, ResultAsync, type Result } from './result.js';
+import { err, errAsync, ok, ResultAsync, type Result } from './result.js';
 import type {
   ConfirmationOptions,
   ConfirmedTransaction,
   ExecutionPlan,
   ExecutionProgress,
+  ExecutionResumeState,
   ExecutorCapabilities,
   SendWithError,
   TransactionConfirmation,
   TransactionRequest,
   TransactionResult,
 } from './types.js';
-import { validateConfirmations, validateExecutionPlan } from './validation.js';
+import { validateConfirmations, validateExecutionPlan, validateResumeState } from './validation.js';
 
 export type SingleTransactionResult = {
   readonly submittedHash: Hex;
@@ -108,6 +110,119 @@ export function preflightExecutorCapabilities(
     }
   }
   return ok(undefined);
+}
+
+type MinedCall = {
+  readonly from: string;
+  readonly to: string | null;
+  readonly input: string;
+  readonly value: bigint;
+};
+
+function sameHex(actual: unknown, expected: string): boolean {
+  return typeof actual === 'string' && actual.toLowerCase() === expected.toLowerCase();
+}
+
+export function matchesCall(
+  mined: MinedCall,
+  step: Pick<TransactionRequest, 'from' | 'to' | 'data' | 'value'>,
+): boolean {
+  return (
+    sameHex(mined.from, step.from) &&
+    sameHex(mined.to, step.to) &&
+    sameHex(mined.input, step.data) &&
+    mined.value === step.value
+  );
+}
+
+type ResumeEvidence = {
+  readonly transaction: MinedCall & {
+    readonly hash: string;
+    readonly chainId?: number | bigint;
+    readonly blockHash: string | null;
+  };
+  readonly receipt: {
+    readonly success: boolean;
+    readonly hash: string;
+    readonly blockHash: string;
+  };
+};
+
+function provesStep(
+  { transaction, receipt }: ResumeEvidence,
+  hash: Hex,
+  step: TransactionRequest,
+): boolean {
+  return (
+    receipt.success &&
+    sameHex(receipt.hash, hash) &&
+    sameHex(transaction.hash, hash) &&
+    typeof receipt.blockHash === 'string' &&
+    /^0x[0-9a-fA-F]{64}$/.test(receipt.blockHash) &&
+    sameHex(transaction.blockHash, receipt.blockHash) &&
+    (transaction.chainId === step.chainId || transaction.chainId === BigInt(step.chainId)) &&
+    matchesCall(transaction, step)
+  );
+}
+
+/** Verify the entire prefix before any pending step can be estimated or sent. */
+export function verifyResume(
+  plan: ExecutionPlan,
+  resume: ExecutionResumeState | undefined,
+  lookup: (hash: Hex) => Promise<ResumeEvidence | null>,
+): ResultAsync<ExecutionResumeState, SendWithError> {
+  const validated = validateResumeState(plan, resume);
+  if (validated.isErr()) return errAsync(validated.error);
+  // Keep the entries we verify across RPC waits, including when falling back to viem.
+  const confirmed: ConfirmedTransaction[] = [];
+  for (const entry of validated.value) {
+    confirmed.push({ ...entry, confirmation: { ...entry.confirmation } });
+  }
+  const verify = async (): Promise<Result<ExecutionResumeState, ConfirmationError>> => {
+    const seen = new Set<string>();
+    for (const { hash, stepIndex } of confirmed) {
+      const step = plan.steps[stepIndex]!;
+      const failure = (): ExecutionFailureContext => ({
+        planId: plan.id,
+        stepId: step.id,
+        stepIndex,
+        operation: step.operation,
+        stage: 'confirmation',
+        hash,
+        completed: confirmed.slice(0, stepIndex).map(toCompletedExecutionStep),
+      });
+      // A shared wallet transaction cannot prove its individual calls, and
+      // separate transactions cannot prove a required multi-call atomic batch.
+      if (
+        seen.has(hash.toLowerCase()) ||
+        (plan.requirements.execution === 'atomic-batch' && plan.steps.length > 1)
+      ) {
+        return err(
+          new ConfirmationError(
+            `Cannot verify a batch as individual steps at ${step.id}`,
+            failure(),
+          ),
+        );
+      }
+      seen.add(hash.toLowerCase());
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- Report the first unverified step.
+        const evidence = await lookup(hash);
+        if (evidence === null || !provesStep(evidence, hash, step)) {
+          return err(
+            new ConfirmationError(
+              `Resume transaction or receipt does not match step ${step.id}`,
+              failure(),
+            ),
+          );
+        }
+      } catch (cause) {
+        return err(ConfirmationError.from(cause, failure()));
+      }
+    }
+    return ok({ planId: plan.id, confirmed });
+  };
+  return new ResultAsync(verify());
 }
 
 export function runExecutionPlan(

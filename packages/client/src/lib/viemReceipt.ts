@@ -8,9 +8,17 @@ import {
   type Transport,
   type WatchBlockNumberParameters,
 } from 'viem';
-import { getBlock, waitForTransactionReceipt, watchBlockNumber } from 'viem/actions';
+import {
+  getBlock,
+  getTransaction,
+  getTransactionReceipt,
+  waitForTransactionReceipt,
+  watchBlockNumber,
+} from 'viem/actions';
 
+import { matchesCall, verifyResume } from './adapters.js';
 import { ConfirmationError, type ExecutionFailureContext } from './errors.js';
+import type { ExecutionPlan, ExecutionResumeState } from './types.js';
 
 export type ViemReplacementReason = 'repriced' | 'cancelled' | 'replaced';
 
@@ -72,6 +80,27 @@ function observeBlockTransactions(
 }
 
 type ClientLike = Client<Transport, Chain | undefined>;
+
+export function verifyViemResume(
+  client: ClientLike,
+  plan: ExecutionPlan,
+  resume: ExecutionResumeState | undefined,
+) {
+  return verifyResume(plan, resume, async (hash) => {
+    const [transaction, receipt] = await Promise.all([
+      getTransaction(client, { hash }),
+      getTransactionReceipt(client, { hash }),
+    ]);
+    return {
+      transaction,
+      receipt: {
+        success: receipt.status === 'success',
+        hash: receipt.transactionHash,
+        blockHash: receipt.blockHash,
+      },
+    };
+  });
+}
 
 /**
  * What adapter waits on one submitted hash have observed. viem may run a single
@@ -186,13 +215,7 @@ function classifyUnreportedReplacement(
   submitted: SubmittedTransaction,
 ): ViemReplacementReason {
   if (mined === undefined || mined.from !== submitted.from.toLowerCase()) return 'replaced';
-  if (
-    mined.to === submitted.to.toLowerCase() &&
-    mined.input === submitted.data.toLowerCase() &&
-    mined.value === submitted.value
-  ) {
-    return 'repriced';
-  }
+  if (matchesCall(mined, submitted)) return 'repriced';
   if (mined.to === mined.from && mined.value === 0n) return 'cancelled';
   return 'replaced';
 }

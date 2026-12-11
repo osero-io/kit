@@ -4,6 +4,8 @@ import { type Mock, vi } from 'vitest';
 import { sendWith } from './ethers.js';
 import {
   defineAdapterContract,
+  mockResumeTransaction,
+  TEST_DESTINATION_TRANSACTION_HASH,
   mockFn,
   type AdapterContractFactory,
   type AdapterFault,
@@ -25,6 +27,7 @@ function hash(index: number): `0x${string}` {
 type EthersHarnessState = {
   readonly getAddress: Mock;
   readonly getNetwork: Mock;
+  readonly resumeTransaction: ReturnType<typeof mockResumeTransaction>;
   readonly getTransactionReceipt: Mock;
   readonly estimateGas: Mock;
   readonly sendTransaction: Mock;
@@ -35,8 +38,20 @@ type EthersHarnessState = {
 function makeHarness(account: `0x${string}` = ACCOUNT, chainId = 8453): EthersHarnessState {
   const getAddress = mockFn(async () => account);
   const getNetwork = mockFn(async () => ({ chainId: BigInt(chainId) }));
+  const resumeTransaction = mockResumeTransaction();
+  const getTransaction = async (transactionHash: string) => {
+    const transaction = await resumeTransaction(transactionHash);
+    if (transaction === null) return null;
+    const { input, chainId: minedChain, ...rest } = transaction;
+    return {
+      ...rest,
+      data: input,
+      chainId: typeof minedChain === 'number' ? BigInt(minedChain) : minedChain,
+    };
+  };
   const getTransactionReceipt = mockFn(async (transactionHash: string) => ({
     hash: transactionHash,
+    blockHash: TEST_DESTINATION_TRANSACTION_HASH,
     status: 1,
   }));
   const estimateGas = mockFn(async () => 100n);
@@ -49,7 +64,7 @@ function makeHarness(account: `0x${string}` = ACCOUNT, chainId = 8453): EthersHa
   }));
   const sendTransaction = mockFn(async () => ({ hash: hash(1), wait }));
   const signer = {
-    provider: { getNetwork, getTransactionReceipt },
+    provider: { getNetwork, getTransaction, getTransactionReceipt },
     getAddress,
     estimateGas,
     sendTransaction,
@@ -57,6 +72,7 @@ function makeHarness(account: `0x${string}` = ACCOUNT, chainId = 8453): EthersHa
   return {
     getAddress,
     getNetwork,
+    resumeTransaction,
     getTransactionReceipt,
     estimateGas,
     sendTransaction,
@@ -131,6 +147,8 @@ const factory: AdapterContractFactory = (configuration = {}) => {
   });
   return {
     broadcast: state.sendTransaction,
+    estimateGas: state.estimateGas,
+    resumeTransaction: state.resumeTransaction,
     resumeReceiptLookup: state.getTransactionReceipt,
     performs: { estimate: true },
     revertSurfacesAt: 'confirmation',
@@ -142,7 +160,11 @@ const factory: AdapterContractFactory = (configuration = {}) => {
       if (fault.stage === 'resume-receipt') {
         state.getTransactionReceipt.mockImplementation(async (transactionHash: string) => {
           if (fault.kind === 'unavailable') return null;
-          return { hash: transactionHash, status: 0 };
+          if (fault.kind === 'malformed')
+            return { status: 1, hash: 1, blockHash: TEST_DESTINATION_TRANSACTION_HASH };
+          if (fault.kind === 'mismatched')
+            return { status: 1, hash: hash(100), blockHash: TEST_DESTINATION_TRANSACTION_HASH };
+          return { hash: transactionHash, status: 0, blockHash: TEST_DESTINATION_TRANSACTION_HASH };
         });
       }
     },

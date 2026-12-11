@@ -344,7 +344,11 @@ Resuming sends every step after the confirmed prefix, starting with the step tha
 - **The failed step may already have been submitted**: a receipt wait timed out, a broadcast failed ambiguously, the transaction was replaced, a resume proof could not be verified, an EIP-5792 batch status never arrived, or a Privy request was aborted. With the ethers adapter this also covers a reverted transaction, which ethers reports as a confirmation failure. A `ValidationError` is returned, and its `details` carry the `stage` and any `hash` or `batchId`. Check that transaction or batch first. If it did not execute, pass `{ unresolvedStep: 'assume-not-executed' }` to get the confirmed prefix. If it did execute, do not resume from the prefix: that would execute the step again.
 - **The error cannot be trusted as evidence**: it carries no execution context, belongs to another plan, or lists a completed step without its confirmation, as an error from a custom executor might. A `ValidationError` is returned.
 
-`deserializeExecutionResumeState` validates the shape of the state; whether it matches a plan is checked when it is used. Adapters re-fetch receipts for a supplied confirmed prefix before skipping it. Resume state must match the plan ID, step order, operation, and hashes exactly. `resumeExecutionPlan(plan, state)` performs the same match without a wallet and returns the pending steps.
+`deserializeExecutionResumeState` checks the shape of the state. `resumeExecutionPlan(plan, state)` checks plan and step IDs, order, operations, and hash consistency offline and returns the pending steps.
+
+Before skipping any steps, `sendWith` fetches each transaction and its successful receipt on the plan's chain. Each step needs a distinct effective hash (the replacement hash after repricing) and a transaction matching its sender, recipient, calldata bytes, and value. Missing or inconsistent evidence returns `ConfirmationError` before gas estimation or broadcast.
+
+A wallet-built EIP-5792 batch can share one hash across several steps. That hash cannot verify the individual calls. If the batch already confirmed, keep its result or the completed steps from a progress error and reconcile with the wallet. Do not resend the batch. See [Resuming](../../docs/osero-sdk/adapters.md#resuming).
 
 A quote that expires partway through a plan returns `QuoteExpiredError` whose `execution.completed` lists the steps already confirmed. `JSON.stringify(error.execution)` is safe for logging: bigint receipt fields are written as decimal strings.
 

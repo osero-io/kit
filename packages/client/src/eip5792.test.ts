@@ -12,6 +12,9 @@ import { vi } from 'vitest';
 import { sendWith, supportsAtomicBatch } from './eip5792.js';
 import {
   defineAdapterContract,
+  mockResumeTransaction,
+  resumeTransaction as transactionFixture,
+  viemResumeReceipt,
   type AdapterContractFactory,
   type AdapterFault,
 } from './lib/_testing.js';
@@ -51,6 +54,7 @@ const actions = vi.hoisted(() => ({
   estimateGas: vi.fn<(...args: unknown[]) => Promise<bigint>>(),
   getCapabilities: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   getBlock: vi.fn<(_client: unknown, input: unknown) => Promise<unknown>>(),
+  getTransaction: vi.fn<(_client: unknown, input: { readonly hash: Hex }) => Promise<unknown>>(),
   getTransactionReceipt:
     vi.fn<(_client: unknown, input: { readonly hash: Hex }) => Promise<unknown>>(),
   sendCalls: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -91,14 +95,17 @@ function receipt(transactionHash: Hex, status: 'success' | 'reverted' = 'success
 
 function resetActions(): void {
   actions.estimateGas.mockReset().mockResolvedValue(100n);
+  actions.getTransaction.mockReset().mockImplementation(async (_client, input) => ({
+    ...transactionFixture(input.hash),
+    input: '0x01',
+  }));
   actions.getCapabilities.mockReset().mockResolvedValue({
     atomic: { status: 'unsupported' },
   });
   actions.getBlock.mockReset().mockResolvedValue({ transactions: [] });
-  actions.getTransactionReceipt.mockReset().mockImplementation(async (_client, input) => ({
-    status: 'success',
-    transactionHash: input.hash,
-  }));
+  actions.getTransactionReceipt
+    .mockReset()
+    .mockImplementation(async (_client, input) => viemResumeReceipt(input.hash));
   actions.sendCalls.mockReset().mockResolvedValue({ id: BATCH_ID });
   actions.sendTransaction
     .mockReset()
@@ -199,10 +206,9 @@ function injectViemFault(fault: AdapterFault, step: number): void {
     return;
   }
   if (fault.stage === 'resume-receipt') {
-    actions.getTransactionReceipt.mockImplementation(async (_client, input) => {
-      if (fault.kind === 'unavailable') throw new Error('receipt not found');
-      return { status: 'reverted', transactionHash: input.hash };
-    });
+    actions.getTransactionReceipt.mockImplementation(async (_client, input) =>
+      viemResumeReceipt(input.hash, fault),
+    );
     return;
   }
   nth(actions.waitForTransactionReceipt, successfulReceipt, async (client, input) => {
@@ -220,8 +226,14 @@ const factory: AdapterContractFactory = (configuration = {}) => {
   resetActions();
   actions.getCapabilities.mockResolvedValue({ atomic: { status: 'unsupported' } });
   const valueWallet = wallet(configuration.account ?? ACCOUNT, configuration.chainId ?? 8453);
+  const resumeTransaction = mockResumeTransaction();
+  actions.getTransaction
+    .mockReset()
+    .mockImplementation((_client, input) => resumeTransaction(input.hash));
   return {
     broadcast: actions.sendTransaction,
+    resumeTransaction,
+    estimateGas: actions.estimateGas,
     resumeReceiptLookup: actions.getTransactionReceipt,
     // The EIP-5792 preflight verifies the proof, then the viem fallback verifies it again.
     resumeReceiptLookupsPerStep: 2,
@@ -240,6 +252,18 @@ defineAdapterContract('eip5792', factory);
 
 describe('eip5792 atomic behavior', () => {
   beforeEach(resetActions);
+
+  it('refuses to split a required atomic batch even with a matching first transaction', async () => {
+    const valuePlan = plan({ execution: 'atomic-batch' });
+    const result = await sendWith(atomicWallet(), valuePlan, {
+      resume: resumeFirstStep(valuePlan),
+    });
+
+    expect(result.isErr() && result.error).toBeInstanceOf(ConfirmationError);
+    expect(actions.sendCalls).not.toHaveBeenCalled();
+    expect(actions.sendTransaction).not.toHaveBeenCalled();
+    expect(actions.estimateGas).not.toHaveBeenCalled();
+  });
 
   it('probes atomic support without throwing', async () => {
     actions.getCapabilities
@@ -1021,13 +1045,8 @@ describe('eip5792 batch progress', () => {
 
       const resumed = await sendWith(valueWallet, valuePlan, { resume: restored.value });
 
-      expect(resumed.isOk()).toBe(true);
-      if (resumed.isOk()) {
-        expect(resumed.value.transactions.map((transaction) => transaction.hash)).toEqual([
-          hash(9),
-          hash(9),
-        ]);
-      }
+      expect(resumed.isErr() && resumed.error).toBeInstanceOf(ConfirmationError);
+      expect(actions.estimateGas).not.toHaveBeenCalled();
       expect(actions.sendCalls).not.toHaveBeenCalled();
       expect(actions.sendTransaction).not.toHaveBeenCalled();
     },

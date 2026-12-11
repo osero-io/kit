@@ -225,7 +225,9 @@ const resumed = resumeExecutionPlan(restored.value, persistedResumeState);
 if (resumed.isErr()) throw resumed.error;
 ```
 
-A confirmation failure carries the submitted hash and confirmed prefix. Persist that context before retrying. Adapters verify receipts for the prefix before skipping steps.
+A confirmation failure carries the submitted hash and confirmed prefix. Persist that context before retrying. `resumeExecutionPlan` checks the prefix offline. When resuming with `sendWith`, make sure the provider supports both `eth_getTransactionByHash` and `eth_getTransactionReceipt`. Each step needs a distinct successful transaction on the plan's chain with matching sender, recipient, calldata bytes, and value. Repriced steps use the effective hash.
+
+If the provider cannot return matching evidence, `sendWith` returns `ConfirmationError` before estimating gas or sending anything. This includes EIP-5792 batches with a shared hash or wrapped calls. Reconcile a confirmed batch with the wallet before retrying. [Resuming](./adapters.md#resuming) describes which prefixes can be verified.
 
 From 1.1.0, build resume state from the failure with `executionResumeStateFromError(plan, error)`, which refuses a failure whose step may already have been submitted until you have checked it, and persist it with `serializeExecutionResumeState` / `deserializeExecutionResumeState`, which use the same bigint-safe canonical JSON as the plan serializers. On 1.0.x there is no resume-state serializer: assemble an `ExecutionResumeState` from the `transaction` in each `step-confirmed` progress event and store it with an encoding that preserves `bigint` fields.
 
