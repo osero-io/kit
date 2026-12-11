@@ -14,6 +14,7 @@ import {
   ensoTransferStatusFixture,
   lifiTransferStatusFixture,
   mockFn,
+  quoteWireFields,
   zeroXRecoveryContextFixture,
   zeroXTransferStatusFixture,
   TEST_DESTINATION_TRANSACTION_HASH as DESTINATION_HASH,
@@ -137,6 +138,15 @@ const ENSO_SAME_CHAIN_QUOTE = {
   },
 } as const satisfies OseroApiSwapQuoteResponse;
 
+const ASSET_LOCATORS = {
+  source: { chainId: 1, address: ENSO_SAME_CHAIN_QUOTE.pair.source.address },
+  destination: { chainId: 1, address: OUTPUT_TOKEN },
+} as const;
+const REFRESH_CONTEXT = {
+  ...ENSO_SAME_CHAIN_QUOTE.refreshContext,
+  sdkAssetLocators: ASSET_LOCATORS,
+};
+
 function amount(raw = 1_000_000n): OseroApiInputAmount {
   const result = oseroApiAmount(raw);
   if (result.isErr()) throw result.error;
@@ -177,6 +187,7 @@ function quoteWithApproval(
     readonly spender?: Address;
     readonly sender?: Address;
     readonly tokenChainId?: number;
+    readonly tokenAddress?: Address;
     readonly recipient?: Address;
     readonly requiredAmount?: bigint;
     readonly tokenSymbol?: string;
@@ -188,6 +199,11 @@ function quoteWithApproval(
     readonly transactionChainId?: number;
   } = {},
 ): OseroApiSwapQuoteResponse {
+  const source = {
+    ...ENSO_SAME_CHAIN_QUOTE.pair.source,
+    chainId: options.tokenChainId ?? 1,
+    address: options.tokenAddress ?? ENSO_SAME_CHAIN_QUOTE.pair.source.address,
+  };
   const requiredAmount =
     options.requiredAmount ?? BigInt(ENSO_SAME_CHAIN_QUOTE.quote.inputAmount.raw);
   const approvalData =
@@ -202,21 +218,14 @@ function quoteWithApproval(
     });
   return {
     ...ENSO_SAME_CHAIN_QUOTE,
-    pair: {
-      ...ENSO_SAME_CHAIN_QUOTE.pair,
-      source: {
-        ...ENSO_SAME_CHAIN_QUOTE.pair.source,
-        chainId: options.tokenChainId ?? 1,
-      },
-    },
+    pair: { ...ENSO_SAME_CHAIN_QUOTE.pair, source },
     executionPlan: {
       ...ENSO_SAME_CHAIN_QUOTE.executionPlan,
       approvalSteps: [
         {
           token: {
-            ...ENSO_SAME_CHAIN_QUOTE.pair.source,
-            chainId: options.tokenChainId ?? 1,
-            symbol: options.tokenSymbol ?? ENSO_SAME_CHAIN_QUOTE.pair.source.symbol,
+            ...source,
+            symbol: options.tokenSymbol ?? source.symbol,
           },
           spender: options.spender ?? SPENDER,
           requiredAmount: {
@@ -226,7 +235,7 @@ function quoteWithApproval(
           transaction: {
             chainId: options.transactionChainId ?? 1,
             sender: options.sender ?? WALLET,
-            recipient: options.recipient ?? ENSO_SAME_CHAIN_QUOTE.pair.source.address,
+            recipient: options.recipient ?? source.address,
             calldata: approvalData,
             value: options.value ?? '0',
             gasLimit: '50000',
@@ -675,7 +684,7 @@ describe('hosted quote verification and preparation', () => {
     expect(result.isOk()).toBe(true);
     if (result.isOk()) {
       expect(result.value.state).toBe('ready-to-execute');
-      expect(result.value.quote).toEqual(ENSO_SAME_CHAIN_QUOTE);
+      expect(quoteWireFields(result.value.quote)).toEqual(ENSO_SAME_CHAIN_QUOTE);
       expect(result.value.walletExecutionPlan).toMatchObject({
         __typename: 'ExecutionPlan',
         version: 2,
@@ -1005,7 +1014,7 @@ describe('hosted quote verification and preparation', () => {
       apiKey: API_KEY,
       fetch: switchedTransport.fetch,
     });
-    const switched = await switchedClient.refreshSwapQuote(ENSO_SAME_CHAIN_QUOTE.refreshContext);
+    const switched = await switchedClient.refreshSwapQuote(REFRESH_CONTEXT);
 
     const malformedTransport = fetchSequence({
       body: changedQuote(['executionPlan', 'executionStep', 'transaction', 'calldata'], '0x1'),
@@ -1014,7 +1023,7 @@ describe('hosted quote verification and preparation', () => {
       apiKey: API_KEY,
       fetch: malformedTransport.fetch,
     });
-    const malformed = await malformedClient.refreshSwapQuote(ENSO_SAME_CHAIN_QUOTE.refreshContext);
+    const malformed = await malformedClient.refreshSwapQuote(REFRESH_CONTEXT);
 
     const controller = new AbortController();
     const cancelledFetch = mockFn(
@@ -1037,10 +1046,9 @@ describe('hosted quote verification and preparation', () => {
       fetch: cancelledFetch,
       publicClientProvider: () => cancelledRpc,
     });
-    const pendingCancellation = cancelledClient.refreshSwapQuote(
-      ENSO_SAME_CHAIN_QUOTE.refreshContext,
-      { signal: controller.signal },
-    );
+    const pendingCancellation = cancelledClient.refreshSwapQuote(REFRESH_CONTEXT, {
+      signal: controller.signal,
+    });
     await allowanceReadStarted;
     controller.abort('stop during allowance read');
     const cancelled = await pendingCancellation;
@@ -1248,7 +1256,7 @@ describe('hosted quote verification and preparation', () => {
       publicClientProvider: () => rpc.client,
     });
 
-    const result = await client.refreshSwapQuote(ENSO_SAME_CHAIN_QUOTE.refreshContext);
+    const result = await client.refreshSwapQuote(REFRESH_CONTEXT);
 
     expect(result.isErr()).toBe(true);
     if (result.isErr()) {
@@ -1329,7 +1337,7 @@ describe('hosted quote verification and preparation', () => {
     );
 
     expect(result.isOk()).toBe(true);
-    if (result.isOk()) expect(result.value.quote).toEqual(fixture);
+    if (result.isOk()) expect(quoteWireFields(result.value.quote)).toEqual(fixture);
   });
 
   it('rejects a public client for the wrong source chain', async () => {
@@ -1426,6 +1434,191 @@ describe('hosted quote verification and preparation', () => {
   });
 });
 
+describe('Quote Refresh asset contracts', () => {
+  const { source, destination } = ENSO_SAME_CHAIN_QUOTE.pair;
+  const request = quoteRequest({
+    fromAssetId: ASSET_LOCATORS.source,
+    toAssetId: ASSET_LOCATORS.destination,
+    amount: amount(QUOTE_INPUT_RAW),
+  });
+  const changedApproval = quoteWithApproval({
+    tokenAddress: '0x3333333333333333333333333333333333333333',
+    spender: OTHER_SPENDER,
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it.each(['approval-confirmed', 'quote-expired'])(
+    'rejects a new source contract before the next wallet call after %s',
+    async (reason) => {
+      const approval = reason === 'approval-confirmed';
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(ENSO_SAME_CHAIN_QUOTE.quote.quotedAt));
+      const expired = {
+        ...ENSO_SAME_CHAIN_QUOTE,
+        quote: {
+          ...ENSO_SAME_CHAIN_QUOTE.quote,
+          quotedAt: '2020-01-01T00:00:00.000Z',
+          expiresAt: '2020-01-01T00:01:00.000Z',
+        },
+      };
+      const transport = fetchSequence(
+        { body: approval ? quoteWithApproval() : expired },
+        { body: changedApproval },
+        { body: { ...ENSO_SAME_CHAIN_QUOTE, pair: changedApproval.pair } },
+      );
+      const rpc = publicClient(0n, 1);
+      const wallet = executionHandler();
+      const client = OseroApiClient.create({
+        apiKey: API_KEY,
+        fetch: transport.fetch,
+        publicClientProvider: () => rpc.client,
+      });
+
+      const result = await client.executeSwap(request, wallet.handler);
+
+      expect(result.isErr()).toBe(true);
+      if (result.isErr()) expect(result.error.code).toBe('API_RESPONSE_INVALID');
+      expect(transport.calls).toHaveLength(2);
+      expect(wallet.calls.map((plan) => plan.steps[0]?.to)).toEqual(
+        approval ? [source.address] : [],
+      );
+      expect(rpc.readContract).toHaveBeenCalledTimes(approval ? 1 : 0);
+    },
+  );
+
+  it('rejects a new source contract on manual refresh before reading allowance', async () => {
+    const transport = fetchSequence({ body: ENSO_SAME_CHAIN_QUOTE }, { body: changedApproval });
+    const rpc = publicClient(0n, 1);
+    const client = OseroApiClient.create({
+      apiKey: API_KEY,
+      fetch: transport.fetch,
+      publicClientProvider: () => rpc.client,
+    });
+    const first = await client.getSwapQuote(request);
+    if (first.isErr()) throw first.error;
+
+    const result = await client.refreshSwapQuote(first.value.quote.refreshContext);
+
+    expect(result.isErr()).toBe(true);
+    if (result.isErr()) expect(result.error.code).toBe('API_RESPONSE_INVALID');
+    expect(rpc.readContract).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['source address', changedQuote(['pair', 'source', 'address'], OTHER_WALLET)],
+    ['source chain', crossChainQuoteFixture()],
+    ['destination address', changedQuote(['pair', 'destination', 'address'], OTHER_WALLET)],
+    [
+      'destination chain',
+      {
+        ...ENSO_SAME_CHAIN_QUOTE,
+        pair: { source, destination: { ...destination, chainId: 8453 } },
+        routeSummary: {
+          ...crossChainQuoteFixture().routeSummary,
+          sourceChainId: 1,
+          destinationChainId: 8453,
+        },
+        statusContext: {
+          ...crossChainQuoteFixture().statusContext,
+          sourceChainId: 1,
+          destinationChainId: 8453,
+        },
+      },
+    ],
+    [
+      'canonical id',
+      {
+        ...ENSO_SAME_CHAIN_QUOTE,
+        pair: { source, destination: { ...destination, assetId: 'future:token' } },
+        refreshContext: {
+          ...ENSO_SAME_CHAIN_QUOTE.refreshContext,
+          destinationAssetId: 'future:token',
+        },
+      },
+    ],
+  ])(
+    'keeps the %s fixed across repeated, persisted refreshes for API ids',
+    async (_, replacement) => {
+      const firstTransport = fetchSequence({ body: ENSO_SAME_CHAIN_QUOTE });
+      const original = OseroApiClient.create({ apiKey: API_KEY, fetch: firstTransport.fetch });
+      const first = await original.getSwapQuote(
+        quoteRequest({ fromAssetId: source.assetId, amount: amount(QUOTE_INPUT_RAW) }),
+      );
+      if (first.isErr()) throw first.error;
+
+      const transport = fetchSequence(
+        { body: changedQuote(['pair', 'source', 'address'], source.address.toLowerCase()) },
+        { body: replacement },
+      );
+      const resumed = OseroApiClient.create({ apiKey: API_KEY, fetch: transport.fetch });
+      const saved = JSON.parse(JSON.stringify(first.value.quote.refreshContext));
+      const refreshed = await resumed.refreshSwapQuote(saved);
+      if (refreshed.isErr()) throw refreshed.error;
+      const result = await resumed.refreshSwapQuote({ ...refreshed.value.quote.refreshContext });
+
+      expect(result.isErr()).toBe(true);
+      if (result.isErr()) expect(result.error.code).toBe('API_RESPONSE_INVALID');
+    },
+  );
+
+  it.each([
+    undefined,
+    null,
+    { source },
+    { source, destination: { ...destination, chainId: 0 } },
+    { source: { ...source, address: 'invalid' }, destination },
+  ])(
+    'rejects absent or invalid stored locators (%j) before requesting a refresh',
+    async (sdkAssetLocators) => {
+      const transport = fetchSequence({ body: ENSO_SAME_CHAIN_QUOTE });
+      const client = OseroApiClient.create({ apiKey: API_KEY, fetch: transport.fetch });
+      const result = await client.refreshSwapQuote({
+        ...ENSO_SAME_CHAIN_QUOTE.refreshContext,
+        sdkAssetLocators,
+      } as never);
+
+      expect(result.isErr()).toBe(true);
+      if (result.isErr()) expect(result.error.code).toBe('VALIDATION_ERROR');
+      expect(transport.calls).toHaveLength(0);
+    },
+  );
+
+  it('resumes an older context with the pair saved alongside it', async () => {
+    const transport = fetchSequence({ body: ENSO_SAME_CHAIN_QUOTE }, { body: changedApproval });
+    const client = OseroApiClient.create({ apiKey: API_KEY, fetch: transport.fetch });
+    const restored = {
+      ...ENSO_SAME_CHAIN_QUOTE.refreshContext,
+      sdkAssetLocators: ENSO_SAME_CHAIN_QUOTE.pair,
+    };
+    const refreshed = await client.refreshSwapQuote(restored);
+    if (refreshed.isErr()) throw refreshed.error;
+    expect(transport.calls[0]?.init?.body).toBe(CANONICAL_REFRESH_BODY);
+    const changed = await client.refreshSwapQuote(restored);
+    expect(changed.isErr()).toBe(true);
+    if (changed.isErr()) expect(changed.error.code).toBe('API_RESPONSE_INVALID');
+  });
+
+  it('uses the decoded pair even when the server includes an SDK field', async () => {
+    const transport = fetchSequence({
+      body: {
+        ...ENSO_SAME_CHAIN_QUOTE,
+        refreshContext: {
+          ...ENSO_SAME_CHAIN_QUOTE.refreshContext,
+          sdkAssetLocators: 'server-field',
+        },
+      },
+    });
+    const client = OseroApiClient.create({ apiKey: API_KEY, fetch: transport.fetch });
+    const first = await client.getSwapQuote(request);
+    if (first.isErr()) throw first.error;
+    expect(first.value.quote.refreshContext.sdkAssetLocators).toEqual(ASSET_LOCATORS);
+    const refreshed = await client.refreshSwapQuote(first.value.quote.refreshContext);
+    if (refreshed.isErr()) throw refreshed.error;
+    expect(transport.calls[1]?.init?.body).toBe(CANONICAL_REFRESH_BODY);
+  });
+});
+
 describe('Hosted Swap Workflow execution', () => {
   afterEach(() => vi.useRealTimers());
 
@@ -1450,7 +1643,7 @@ describe('Hosted Swap Workflow execution', () => {
 
     expect(result.isOk()).toBe(true);
     if (result.isOk()) {
-      expect(result.value.finalQuote).toEqual(ENSO_SAME_CHAIN_QUOTE);
+      expect(quoteWireFields(result.value.finalQuote)).toEqual(ENSO_SAME_CHAIN_QUOTE);
       expect(result.value.approvalResults).toEqual([]);
       expect(result.value.executionResult).toEqual(wallet.results[0]);
     }
@@ -1491,7 +1684,7 @@ describe('Hosted Swap Workflow execution', () => {
 
     expect(result.isOk()).toBe(true);
     if (result.isOk()) {
-      expect(result.value.finalQuote).toEqual(ENSO_SAME_CHAIN_QUOTE);
+      expect(quoteWireFields(result.value.finalQuote)).toEqual(ENSO_SAME_CHAIN_QUOTE);
       expect(result.value.approvalResults).toEqual(wallet.results.slice(0, 2));
       expect(result.value.executionResult).toEqual(wallet.results[2]);
     }
@@ -2714,7 +2907,7 @@ describe('0x quotes', () => {
     expect(result.isOk()).toBe(true);
     if (!result.isOk()) return;
     expect(result.value.state).toBe('ready-to-execute');
-    expect(result.value.quote).toEqual(ZEROX_SAME_CHAIN_QUOTE);
+    expect(quoteWireFields(result.value.quote)).toEqual(ZEROX_SAME_CHAIN_QUOTE);
     expect(isOseroApiEnsoProviderDetails(result.value.quote.providerDetails)).toBe(false);
     expect(isOseroApiZeroXProviderDetails(result.value.quote.providerDetails)).toBe(true);
     if (!isOseroApiZeroXProviderDetails(result.value.quote.providerDetails)) return;
@@ -3546,6 +3739,7 @@ describe('Refresh Context forward compatibility', () => {
       'amount',
       'slippage',
       'referralCode',
+      'sdkAssetLocators',
     ]);
     expect(transport.calls[1]?.init?.body).toBe(CANONICAL_REFRESH_BODY);
   });
@@ -3596,7 +3790,7 @@ describe('Refresh Context forward compatibility', () => {
 
     expect(refreshed.isOk()).toBe(true);
     expect(first.value.quote.refreshContext).toEqual({
-      ...ENSO_SAME_CHAIN_QUOTE.refreshContext,
+      ...REFRESH_CONTEXT,
       signature: 'sig-abc',
       issuedAt: 1_700_000_000,
       sticky: true,
@@ -3651,7 +3845,7 @@ describe('Refresh Context forward compatibility', () => {
     if (first.isOk()) {
       expect(first.value.quote.refreshContext.amount).toBe('1000000000000000000');
       expect(JSON.parse(JSON.stringify(first.value.quote.refreshContext))).toEqual({
-        ...ENSO_SAME_CHAIN_QUOTE.refreshContext,
+        ...REFRESH_CONTEXT,
         constructor: 'x',
       });
     }
