@@ -1525,17 +1525,23 @@ export class OseroApiClient {
           if (allowance.isErr()) return err(allowance.error);
           allowanceSnapshots.push(allowance.value.snapshot);
           if (allowance.value.needsApproval) {
-            const transaction = approval.transaction;
+            const resetIndex =
+              allowance.value.snapshot.allowance === 0n
+                ? -1
+                : findApprovalResetIndex(response.executionPlan.approvalSteps, index);
+            const stepIndex = resetIndex === -1 ? index : resetIndex;
+            const step = response.executionPlan.approvalSteps[stepIndex] ?? approval;
+            const transaction = step.transaction;
             const prepared = createPreparedApprovalTransaction({
-              id: `approval-${index + 1}`,
+              id: `approval-${stepIndex + 1}`,
               chainId: transaction.chainId,
               sender: transaction.sender,
               recipient: transaction.recipient,
               calldata: transaction.calldata,
               value: BigInt(transaction.value),
-              token: approval.token.address,
-              spender: approval.spender,
-              requiredAmount: BigInt(approval.requiredAmount.raw),
+              token: step.token.address,
+              spender: step.spender,
+              requiredAmount: BigInt(step.requiredAmount.raw),
               ...(transaction.gasLimit === null || BigInt(transaction.gasLimit) === 0n
                 ? {}
                 : {
@@ -1778,6 +1784,23 @@ function isAbortFailure(cause: unknown, signal: AbortSignal | undefined): boolea
   return (
     signal?.aborted === true ||
     (cause instanceof Error && (cause.name === 'AbortError' || cause.name === 'TimeoutError'))
+  );
+}
+
+/**
+ * Finds the Approval Reset the API issued for the step at `index`: an earlier step for the same
+ * token and spender with a required amount of 0. Tokens such as USDT reject changing one non-zero
+ * allowance to another, so an insufficient but non-zero allowance has to be cleared first.
+ */
+function findApprovalResetIndex(steps: readonly OseroApiApprovalStep[], index: number): number {
+  const approval = steps[index];
+  if (approval === undefined) return -1;
+  return steps.findIndex(
+    (step, stepIndex) =>
+      stepIndex < index &&
+      BigInt(step.requiredAmount.raw) === 0n &&
+      isAddressEqual(step.token.address, approval.token.address) &&
+      isAddressEqual(step.spender, approval.spender),
   );
 }
 

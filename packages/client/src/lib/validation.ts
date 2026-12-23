@@ -261,8 +261,16 @@ function validateApprovalIntegrity(
   if (owner.isErr()) return err(owner.error);
   const spender = validateAddress(authorization.spender, `${field}.authorization.spender`);
   if (spender.isErr()) return err(spender.error);
-  const amount = validatePositiveUint256(authorization.amount, `${field}.authorization.amount`);
-  if (amount.isErr()) return err(amount.error);
+  // Zero is an allowance reset, which tokens such as USDT need before a new approval.
+  const amount = authorization.amount;
+  if (typeof amount !== 'bigint' || amount < 0n || amount > UINT256_MAX) {
+    return err(
+      ValidationError.forField(
+        `${field}.authorization.amount`,
+        `${field}.authorization.amount must be a non-negative bigint within uint256`,
+      ),
+    );
+  }
 
   if (transaction.operation !== 'APPROVE_ERC20') {
     return err(
@@ -293,7 +301,7 @@ function validateApprovalIntegrity(
       decoded.args[0] === undefined ||
       decoded.args[1] === undefined ||
       getAddress(decoded.args[0]) !== spender.value ||
-      decoded.args[1] !== amount.value
+      decoded.args[1] !== amount
     ) {
       return err(
         ValidationError.forField(
@@ -308,7 +316,7 @@ function validateApprovalIntegrity(
     const canonical = encodeFunctionData({
       abi: erc20Abi,
       functionName: 'approve',
-      args: [spender.value, amount.value],
+      args: [spender.value, amount],
     });
     if (transaction.data.toLowerCase() !== canonical.toLowerCase()) {
       return err(

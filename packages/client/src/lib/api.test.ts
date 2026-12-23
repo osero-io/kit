@@ -1068,6 +1068,79 @@ describe('hosted quote verification and preparation', () => {
     if (result.isOk()) expect(result.value.state).toBe('ready-to-execute');
   });
 
+  describe('Approval Reset', () => {
+    const required = 1_000_000_000_000_000_000n;
+    const request = quoteRequest({ fromAssetId: 'ethereum:usds', amount: amount(required) });
+
+    function quoteWithReset(resetSpender: Address = SPENDER): OseroApiSwapQuoteResponse {
+      const quote = quoteWithApproval();
+      const reset = quoteWithApproval({ requiredAmount: 0n, spender: resetSpender });
+      return {
+        ...quote,
+        executionPlan: {
+          ...quote.executionPlan,
+          approvalSteps: [
+            ...reset.executionPlan.approvalSteps,
+            ...quote.executionPlan.approvalSteps,
+          ],
+        },
+      };
+    }
+
+    it.each([
+      ['resets an insufficient non-zero allowance', 1n, SPENDER, 'approval-1', 0n],
+      ['approves directly when the allowance is 0', 0n, SPENDER, 'approval-2', required],
+      ['ignores a reset for another spender', 1n, OTHER_SPENDER, 'approval-2', required],
+      [
+        'skips both steps when the allowance suffices',
+        required,
+        SPENDER,
+        'execute-swap',
+        undefined,
+      ],
+    ] as const)('%s', async (_label, allowance, resetSpender, stepId, approvedAmount) => {
+      const transport = fetchSequence({ body: quoteWithReset(resetSpender) });
+      const client = OseroApiClient.create({
+        apiKey: API_KEY,
+        fetch: transport.fetch,
+        publicClientProvider: () => publicClient(allowance, 1).client,
+      });
+
+      const result = await client.getSwapQuote(request);
+
+      if (result.isErr()) throw result.error;
+      const steps = result.value.walletExecutionPlan.steps;
+      expect(steps.map((step) => step.id)).toEqual([stepId]);
+      expect(steps[0]?.authorization?.amount).toBe(approvedAmount);
+      if (approvedAmount !== undefined) {
+        expect(steps[0]?.data).toBe(canonicalApprovalCalldata(SPENDER, approvedAmount));
+      }
+    });
+
+    it('executes reset, approval and swap in order, refreshing after each approval', async () => {
+      const quote = quoteWithReset();
+      const rpc = publicClient([1n, 0n, required], 1);
+      const transport = fetchSequence({ body: quote }, { body: quote }, { body: quote });
+      const wallet = executionHandler();
+      const client = OseroApiClient.create({
+        apiKey: API_KEY,
+        fetch: transport.fetch,
+        publicClientProvider: () => rpc.client,
+      });
+
+      const result = await client.executeSwap(request, wallet.handler);
+
+      if (result.isErr()) throw result.error;
+      expect(wallet.calls.map((plan) => plan.steps.map((step) => step.id))).toEqual([
+        ['approval-1'],
+        ['approval-2'],
+        ['execute-swap'],
+      ]);
+      expect(result.value.approvalResults).toHaveLength(2);
+      expect(transport.calls).toHaveLength(3);
+    });
+  });
+
   it.each([
     ['amount is not canonical', changedQuote(['quote', 'inputAmount', 'raw'], '01')],
     ['Expected Output is zero', changedQuote(['quote', 'expectedOutput', 'raw'], '0')],

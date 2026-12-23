@@ -20,6 +20,12 @@ A conditional source-chain action that authorizes a Quote Provider's spender whe
 allowance is insufficient. Completing one invalidates the remainder of the quoted actions.
 _Avoid_: Required approval transaction
 
+**Approval Reset**:
+An Approval Step with a required amount of 0 that precedes another step for the same token and
+spender. It clears an insufficient, non-zero allowance for tokens such as USDT that reject
+changing it directly, and is skipped otherwise.
+_Avoid_: Revoke, zero approval
+
 **Quote Refresh**:
 A replacement quote from the already-selected Quote Provider after an approval or expiry. It
 does not repeat provider selection.
