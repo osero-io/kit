@@ -37,6 +37,7 @@ import {
   ValidationError,
 } from './errors.js';
 import type { HostedSwapProgressType } from './hostedSwap.js';
+import { applySlippageDown } from './math.js';
 import {
   createExecutionPlan,
   createPreparedApprovalTransaction,
@@ -2342,6 +2343,14 @@ function assertSwapQuoteInvariants(
     if (BigInt(quote.minimumOutput.raw) > BigInt(quote.expectedOutput.raw)) {
       throw new DecodeError('$.quote.minimumOutput.raw must not exceed Expected Output');
     }
+    if (
+      BigInt(quote.minimumOutput.raw) <
+      requestedSlippageFloor(BigInt(quote.expectedOutput.raw), expected.slippageBps)
+    ) {
+      throw new DecodeError(
+        '$.quote.minimumOutput.raw must not fall below the requested slippage floor',
+      );
+    }
   }
 
   if (routeSummary.kind === 'same-chain') {
@@ -2402,6 +2411,20 @@ function assertSwapQuoteInvariants(
     expected.fromAddress,
     '$.executionPlan.executionStep',
   );
+}
+
+/**
+ * The lowest Minimum Output the requested slippage permits against an Expected
+ * Output. Computed in integer units with the same truncating math the local
+ * actions use, so a quote that states the exact floor is accepted and anything
+ * below it — a floor the user never consented to — is not.
+ */
+function requestedSlippageFloor(expectedOutput: bigint, slippageBps: string): bigint {
+  const slippage = parseSlippage({ bps: slippageBps });
+  if (slippage.isErr()) {
+    throw new DecodeError('the requested slippage must be a basis-point string');
+  }
+  return applySlippageDown(expectedOutput, slippage.value);
 }
 
 function assertAmountFormat(
