@@ -25,6 +25,7 @@ type ReceiptWaitInput = {
 };
 
 const actions = vi.hoisted(() => ({
+  getChainId: vi.fn<(client: { chain: Chain }) => Promise<number>>(),
   estimateGas: vi.fn<(...args: unknown[]) => Promise<bigint>>(),
   getBlock: vi.fn<(_client: unknown, input: unknown) => Promise<unknown>>(),
   getTransactionReceipt:
@@ -53,6 +54,7 @@ function wallet(account: `0x${string}`, chainId: number): WalletClient {
 }
 
 function resetActions(): void {
+  actions.getChainId.mockReset().mockImplementation(async (client) => client.chain.id);
   actions.estimateGas.mockReset().mockResolvedValue(100n);
   actions.sendTransaction
     .mockReset()
@@ -189,6 +191,32 @@ describe('viem stage behavior', () => {
     expect(curried.isErr()).toBe(true);
     if (direct.isErr()) expect(direct.error.code).toBe('CONFIGURATION_ERROR');
     expect(actions.estimateGas).not.toHaveBeenCalled();
+    expect(actions.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('checks the active chain before estimating even when the configured chain matches', async () => {
+    actions.getChainId.mockResolvedValue(1);
+
+    const result = await sendWith(wallet(ACCOUNT, 8453), singlePlan());
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({
+      code: 'CHAIN_MISMATCH',
+      expectedChainId: 8453,
+      actualChainId: 1,
+    });
+    expect(actions.estimateGas).not.toHaveBeenCalled();
+    expect(actions.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('stops if the wallet changes chains during estimation', async () => {
+    actions.estimateGas.mockImplementation(async () => {
+      actions.getChainId.mockResolvedValue(1);
+      return 100n;
+    });
+
+    const result = await sendWith(wallet(ACCOUNT, 8453), singlePlan());
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ code: 'CHAIN_MISMATCH' });
     expect(actions.sendTransaction).not.toHaveBeenCalled();
   });
 
