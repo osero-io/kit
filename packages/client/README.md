@@ -227,6 +227,8 @@ Allowance observations, block number, required amount, policy, and selected appr
 
 Hosted quotes take no approval policy. An Approval Step is authored by the API as an exact approval of the returned spender for the returned amount. The SDK verifies that its calldata is exactly `approve(spender, requiredAmount)` and includes it in the Wallet Execution Plan only when the current allowance is insufficient.
 
+USDT rejects changing one non-zero allowance to another, so the API precedes its approval with an Approval Reset: a step with a required amount of 0. When the allowance is insufficient but not 0, the workflow returns the reset as the current `approval-required` action, then the approval after the Quote Refresh. A swap can therefore need two approval transactions.
+
 ## Execute with viem
 
 ```ts
