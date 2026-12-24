@@ -4,6 +4,7 @@ import { vi } from 'vitest';
 
 import type {
   OseroApiRecoveryContext,
+  OseroApiSwapQuoteResponse,
   OseroApiTransferState,
   OseroApiTransferStatus,
 } from './api.js';
@@ -44,6 +45,12 @@ export function mockFn<T extends TestProcedure>(implementation: T): Mock<T>;
 export function mockFn<T extends TestProcedure>(implementation?: T): Mock | Mock<T> {
   if (implementation === undefined) return vi.fn<() => void>();
   return vi.fn<T>(implementation);
+}
+
+/** Compare a decoded SDK quote to an HTTP fixture without its SDK-only locators. */
+export function quoteWireFields(quote: OseroApiSwapQuoteResponse): OseroApiSwapQuoteResponse {
+  const { sdkAssetLocators: _, ...refreshContext } = quote.refreshContext;
+  return { ...quote, refreshContext };
 }
 
 export const TEST_SOURCE_TRANSACTION_HASH =

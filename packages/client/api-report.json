@@ -29,7 +29,7 @@
     "dist/lib/adapters.d.ts": "12396ae19efc230c0b21c3fd862a9b6891657aba0da5b0d711a75f4e34fc5c67",
     "dist/lib/addresses.d.ts": "029395ff4e9aca2abd9bd0de7f009359015e247351fb757ad2082d0d114abd93",
     "dist/lib/allowance.d.ts": "3c9bcd9d584c89fbf64525c56dceb044c9365c43956e4cdd64322049a7b51906",
-    "dist/lib/api.d.ts": "92851ccd40272c696d6a5e98aa26618bf3007b22f7a344891bc3276e473e2f80",
+    "dist/lib/api.d.ts": "7f2d5f2028476578e427d1878221a4cb409424d79165202dcdd4a1772f788721",
     "dist/lib/apy.d.ts": "bfebea166f9d798c687d00e7c15e0cf1aaede4ec404b54bbac83de8a99612fe7",
     "dist/lib/balances.d.ts": "40aa1a136036dafb8369d04f15d95ec558d2ca8c0674788381f6c417777f0e1f",
     "dist/lib/capabilities.d.ts": "408ee7e56a15c3ef0a7654d8ce2788a0e168c07579dee6360f236906f7477150",

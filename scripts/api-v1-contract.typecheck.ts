@@ -99,13 +99,14 @@ type ProviderTransferStatusDetails = {
   readonly '0x': OseroApiZeroXTransferStatusProviderDetails;
 };
 type KnownProvider = keyof ProviderQuoteDetails;
+type RefreshBody = Omit<OseroApiRefreshContext, 'sdkAssetLocators'>;
 type KnownQuote<Provider extends KnownProvider> = Omit<
   OseroApiSwapQuoteResponse,
   'provider' | 'providerDetails' | 'refreshContext' | 'statusContext'
 > & {
   readonly provider: Provider;
   readonly providerDetails: ProviderQuoteDetails[Provider];
-  readonly refreshContext: Omit<OseroApiRefreshContext, 'provider'> & {
+  readonly refreshContext: Omit<RefreshBody, 'provider'> & {
     readonly provider: Provider;
   };
   readonly statusContext: ProviderStatusContext[Provider] | null;
@@ -139,8 +140,8 @@ export type ApiV1ContractAssertions = [
   Assert<KeysMatch<OseroApiApprovalStep, ApprovalStep>>,
   Assert<KeysMatch<OseroApiExecutionStep, ExecutionStep>>,
   Assert<KeysMatch<OseroApiPreparedTransaction, PreparedTransaction>>,
-  Assert<KeysMatch<OseroApiRefreshContext, RefreshContext>>,
-  Assert<KeysMatch<OseroApiRefreshContext, RefreshQuoteRequest>>,
+  Assert<KeysMatch<RefreshBody, RefreshContext>>,
+  Assert<KeysMatch<RefreshBody, RefreshQuoteRequest>>,
   Assert<KeysMatch<OseroApiStatusContext, StatusContext>>,
   Assert<KeysMatch<OseroApiStatusContext, TransferStatusQuery>>,
   Assert<Equal<keyof OseroApiTransferStatusRequest, 'sourceTransactionHash' | 'statusContext'>>,

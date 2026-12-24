@@ -15,7 +15,7 @@ import {
 } from '../src/api.js';
 import type { ExecutionPlan, ExecutionPlanHandler, TransactionResult } from '../src/index.js';
 import { parseSlippage, referral } from '../src/index.js';
-import { singleTransactionResultForPlan } from '../src/lib/_testing.js';
+import { quoteWireFields, singleTransactionResultForPlan } from '../src/lib/_testing.js';
 
 const contractRoot = process.env.OSERO_API_CONTRACT_ROOT;
 
@@ -81,7 +81,7 @@ describe.skipIf(contractRoot === undefined)('deterministic SDK HTTP contract', (
       },
     ]);
     expect(result.value.state).toBe('ready-to-execute');
-    expect(result.value.quote).toEqual(fixture);
+    expect(quoteWireFields(result.value.quote)).toEqual(fixture);
     expect(result.value.quote.statusContext).toBeNull();
     expect(isOseroApiEnsoProviderDetails(result.value.quote.providerDetails)).toBe(true);
     expect(result.value.walletExecutionPlan).toMatchObject({
@@ -341,7 +341,7 @@ describe.skipIf(contractRoot === undefined)('deterministic SDK HTTP contract', (
       (fixture.executionPlan as { executionStep: { transaction: { calldata: string } } })
         .executionStep.transaction.calldata,
     );
-    expect(execution.value.finalQuote).toEqual(replacement);
+    expect(quoteWireFields(execution.value.finalQuote)).toEqual(replacement);
     expect(execution.value.approvalResults).toEqual([walletResults[0]]);
     expect(execution.value.executionResult).toEqual(walletResults[1]);
     expect(progress).toEqual([

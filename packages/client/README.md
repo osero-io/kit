@@ -422,7 +422,11 @@ if (workflow.value.state === 'approval-required') {
 }
 ```
 
-This manual path is appropriate for frontends that need explicit prompts, persistence, pausing, or resume control. Quote Refresh is provider-locked: it returns a replacement from the selected Quote Provider rather than selecting a provider again. A Wallet Execution Plan is bound to `quote.expiresAt`; adapters reject it at or after expiry. Refresh an expired quote before submission.
+Use the manual path when your app needs to prompt, pause, or resume. Wallet adapters reject a plan at or after `quote.expiresAt`. Refresh an expired quote before submission.
+
+On the first quote, the API resolves asset IDs to contracts. To specify a contract yourself, pass `{ chainId, address }` as the asset ref. Every manual or automatic refresh must keep the same provider and both assets' IDs, chain IDs, and contract addresses. A mismatch returns `API_RESPONSE_INVALID` before any allowance read or wallet call for the replacement.
+
+Persist the entire `workflow.value.quote.refreshContext` in trusted storage. Its `sdkAssetLocators` field survives JSON serialization and stays local to the SDK. Missing or invalid locators return `VALIDATION_ERROR` before a refresh request. For an older saved context, set `sdkAssetLocators` to the original quote's `pair` if you saved it, or request a new quote.
 
 Use `executeSwap(request, handler)` for bounded high-level execution. It submits at most one approval-only Wallet Execution Plan at a time, performs Quote Refresh after confirmation or expiry, and then submits the fresh execution-only plan. The defaults allow three approval transactions and five total Quote Refreshes; `approvalTransactionLimit` and `quoteRefreshLimit` accept deliberate positive-integer overrides.
 

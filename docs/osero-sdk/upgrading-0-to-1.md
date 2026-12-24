@@ -443,7 +443,7 @@ fromAssetId: 'future-chain:future-token'; // arbitrary non-empty API ID
 fromAssetId: { chainId: 8453, address: tokenAddress }; // ERC-20 locator
 ```
 
-The locator is encoded as `"<chainId>:<lowercase-address>"`. The hosted API—not a shipped SDK allowlist—decides whether an asset or pair is supported.
+The SDK encodes a locator as `"<chainId>:<lowercase-address>"` and checks the returned chain and contract. For an ID, the SDK checks the ID and the hosted API chooses the contract on the initial quote. The API decides which assets and pairs it supports.
 
 `OSERO_API_KNOWN_*` exports are advisory autocomplete/offline snapshots. Use `getSupportedAssets()` for the live sanctioned list and `matchOseroApiAsset(assets, ref)` for optional UI preflight.
 
@@ -532,7 +532,20 @@ if (workflow.value.state === 'approval-required') {
 
 An `approval-required` Wallet Execution Plan contains exactly one approval. After it confirms, discard the old API and Wallet Execution Plans and call `refreshSwapQuote()` with the exact returned `refreshContext`. The refresh is provider-locked and does not repeat provider selection. Repeat until the state is `ready-to-execute`.
 
-Use this manual boundary when the application must prompt, persist, pause, or resume. Persist `refreshContext` with the pending workflow; do not reconstruct it from display fields.
+Both `refreshSwapQuote` and the automatic refreshes in `executeSwap` check each asset's ID, chain ID, and contract address against the previous quote. This applies whether the initial request used IDs or locators. A mismatch returns `API_RESPONSE_INVALID` before the SDK checks allowances or prepares a replacement Wallet Execution Plan.
+
+To pause and resume, persist the entire `refreshContext` from the latest quote in trusted storage. The SDK derives `sdkAssetLocators` from the quote's pair. It survives JSON serialization and the SDK omits it from the HTTP request. A context with missing or malformed locators returns `VALIDATION_ERROR` before the request.
+
+If you saved an older quote, you can supply its original pair when resuming:
+
+```ts
+const refreshed = await api.refreshSwapQuote({
+  ...savedQuote.refreshContext,
+  sdkAssetLocators: savedQuote.pair,
+});
+```
+
+If you only saved the older context, call `getSwapQuote` again with the original request. Asset IDs alone do not record which contracts the previous quote used.
 
 ### Handle hosted quote expiry
 
