@@ -116,7 +116,7 @@ transaction hash exists, and `execution.completed` lists the steps confirmed bef
 | Executor account differs from the plan's `from`                      | `AccountMismatchError`                      |
 | Executor chain differs from the plan's chain                         | `ChainMismatchError`                        |
 | Plan requires atomic batch, permit, sponsorship, or chain transition | `UnsupportedCapabilityError`                |
-| A resume proof is not a successful matching receipt                  | `ConfirmationError` at stage `confirmation` |
+| The transaction or receipt cannot verify the resumed step            | `ConfirmationError` at stage `confirmation` |
 
 The viem and EIP-5792 adapters bind to `walletClient.account` and `walletClient.chain`. The ethers
 adapter resolves the account from `signer.getAddress()` and the chain from `provider.getNetwork()`.
@@ -172,7 +172,8 @@ revert, the outcome is unknown rather than reverted: some calls may be on chain.
 
 When a progress callback throws during an atomic batch, the batch is still confirmed and the
 returned `ProgressCallbackError` lists every batched step in `execution.completed`, whichever event
-the callback failed on. Resume state derived from it resumes to a finished plan and sends nothing.
+the callback failed on. Keep this record of the confirmed batch. A shared batch hash cannot verify
+individual calls on a later `sendWith` invocation.
 
 `UnexpectedError` is reserved for a genuine defect inside the adapter. An error that is already
 classified is never re-wrapped.
@@ -197,12 +198,37 @@ reports one. A batch whose status wait times out has therefore emitted `step-sta
 
 ## Resuming
 
-Pass `resume` with the confirmed prefix to skip steps that already executed. Every adapter fetches
-the receipt for each entry and requires a successful receipt with the same hash before skipping it.
-A missing, reverted, or mismatched receipt returns `ConfirmationError` and nothing is sent.
+Pass `resume` with the confirmed prefix to skip completed steps. The offline helper
+`resumeExecutionPlan` checks that the entries match the plan's IDs, order, operations, and hashes.
+Only `sendWith` verifies them on chain.
+
+For each step, the adapter looks up both the transaction and its receipt by the effective `hash`.
+After repricing this is the replacement hash, even when `submittedHash` differs. Privy uses its
+configured receipt client or the public client built from `transport` for both reads.
+
+- Each step needs a distinct transaction hash. Both responses must identify that hash and the
+  same mined block by hash and number. The receipt must report success.
+- The transaction must include the plan's chain ID and match the step's sender, recipient, exact
+  calldata bytes, and value. Hex letter case does not matter. Contract creation cannot match.
+  All adapters check the raw status and hex quantities before conversion. The RPC transaction
+  must include `chainId`, even for legacy transactions.
+- A failed lookup, missing or malformed evidence, or a mismatch returns `ConfirmationError` before
+  any gas estimate or broadcast. Only earlier verified steps appear in `execution.completed`.
+
+For ethers, a nonempty prefix requires a provider with JSON-RPC `send`, such as `BrowserProvider`
+or `JsonRpcProvider`. A provider that exposes only normalized results, such as `FallbackProvider`,
+cannot supply the raw fields. The adapter returns `ConfirmationError` without querying individual
+backends outside the provider's quorum. Fresh sends and empty prefixes still work.
+
+For EIP-5792, a sequential prefix can precede a batch of the remaining calls. A wallet-built
+transaction that wraps calls, or one hash shared by multiple steps, cannot verify those calls
+individually. A plan requiring a multi-step atomic batch also rejects any nonempty prefix because
+separate transactions cannot establish atomic execution. If the wallet already confirmed a batch,
+reconcile its status with the wallet and keep the completed record. Do not clear the prefix and
+send the calls again.
 
 Every bundled adapter records each confirmed step on `execution.completed` with its
-`submittedHash`, `replacement`, and `confirmation`, which is everything resume state needs.
+`submittedHash`, `replacement`, and `confirmation`, which the resume helpers preserve.
 `executionResumeStateFromError(plan, error)` turns a failure into the `resume` option, and
 `serializeExecutionResumeState` / `deserializeExecutionResumeState` persist it. A custom executor
 that reports completed steps without confirmations is still valid; resume state cannot be derived

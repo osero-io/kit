@@ -11,12 +11,10 @@ import {
   toHex,
   type Transport,
 } from 'viem';
-import { getTransactionReceipt } from 'viem/actions';
 
 import {
   preflightExecutorCapabilities,
   runExecutionPlan,
-  toCompletedExecutionStep,
   type SingleTransactionContext,
   type SingleTransactionResult,
   type SingleTxExecutor,
@@ -47,9 +45,12 @@ import {
   validateConfirmations,
   validateExecutionPlan,
   validateExecutorBinding,
-  validateResumeState,
 } from './lib/validation.js';
-import { nonRepricedReplacementError, waitForViemReceipt } from './lib/viemReceipt.js';
+import {
+  nonRepricedReplacementError,
+  verifyViemResume,
+  waitForViemReceipt,
+} from './lib/viemReceipt.js';
 
 const MAX_PRIVY_IDEMPOTENCY_KEY_LENGTH = 256;
 
@@ -376,49 +377,6 @@ function sendSingleTransaction(
   });
 }
 
-function verifyResumeReceipts(
-  plan: ExecutionPlan,
-  options: ResolvedOptions,
-): ResultAsync<void, SendWithError> {
-  const resume = validateResumeState(plan, options.resume);
-  if (resume.isErr()) return errAsync(resume.error);
-  const verification = async (): Promise<Result<void, SendWithError>> => {
-    // oxlint-disable no-await-in-loop -- Validate the confirmed prefix in deterministic order.
-    for (const transaction of resume.value) {
-      const step = plan.steps[transaction.stepIndex]!;
-      const completed = resume.value.slice(0, transaction.stepIndex);
-      const execution = {
-        planId: plan.id,
-        stepId: step.id,
-        stepIndex: transaction.stepIndex,
-        operation: step.operation,
-        stage: 'confirmation' as const,
-        hash: transaction.hash,
-        completed: completed.map(toCompletedExecutionStep),
-      };
-      const receipt = await ResultAsync.fromPromise(
-        getTransactionReceipt(options.receiptClient, { hash: transaction.hash }),
-        (cause) => ConfirmationError.from(cause, execution),
-      );
-      if (receipt.isErr()) return err(receipt.error);
-      if (
-        receipt.value.status !== 'success' ||
-        receipt.value.transactionHash.toLowerCase() !== transaction.hash.toLowerCase()
-      ) {
-        return err(
-          new ConfirmationError(
-            `Resume proof for step ${step.id} is not a successful matching receipt`,
-            execution,
-          ),
-        );
-      }
-    }
-    // oxlint-enable no-await-in-loop
-    return ok(undefined);
-  };
-  return new ResultAsync(verification());
-}
-
 function executePlan(
   privy: PrivyExecutorClient,
   wallet: PrivyWallet,
@@ -440,7 +398,11 @@ function executePlan(
   const capability = preflightExecutorCapabilities(binding.value, PRIVY_EXECUTOR_CAPABILITIES);
   if (capability.isErr()) return errAsync(capability.error);
 
-  return verifyResumeReceipts(binding.value, resolvedOptions.value).andThen(() => {
+  return verifyViemResume(
+    resolvedOptions.value.receiptClient,
+    binding.value,
+    resolvedOptions.value.resume,
+  ).andThen((resume) => {
     const executor: SingleTxExecutor = (transaction, context) =>
       sendSingleTransaction(
         privy,
@@ -450,12 +412,10 @@ function executePlan(
         context,
         resolvedOptions.value,
       );
-    return runExecutionPlan(
-      binding.value,
-      executor,
-      PRIVY_EXECUTOR_CAPABILITIES,
-      resolvedOptions.value,
-    );
+    return runExecutionPlan(binding.value, executor, PRIVY_EXECUTOR_CAPABILITIES, {
+      ...resolvedOptions.value,
+      resume,
+    });
   });
 }
 

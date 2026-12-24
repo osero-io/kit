@@ -8,14 +8,12 @@ import {
 } from 'viem';
 import {
   estimateGas as estimateGasWithViem,
-  getTransactionReceipt,
   sendTransaction as sendTransactionWithViem,
 } from 'viem/actions';
 
 import {
   preflightExecutorCapabilities,
   runExecutionPlan,
-  toCompletedExecutionStep,
   type SingleTransactionContext,
   type SingleTransactionResult,
   type SingleTxExecutor,
@@ -42,12 +40,12 @@ import type {
   TransactionRequest,
   TransactionResult,
 } from './lib/types.js';
+import { validateConfirmations, validateExecutorBinding } from './lib/validation.js';
 import {
-  validateConfirmations,
-  validateExecutorBinding,
-  validateResumeState,
-} from './lib/validation.js';
-import { nonRepricedReplacementError, waitForViemReceipt } from './lib/viemReceipt.js';
+  nonRepricedReplacementError,
+  verifyViemResume,
+  waitForViemReceipt,
+} from './lib/viemReceipt.js';
 
 export type ConnectedWalletClient = WalletClient<Transport, Chain, Account>;
 
@@ -219,58 +217,6 @@ function mapSendError(
   return SigningError.from(cause, context.failure('signing'));
 }
 
-function verifyResumeReceipts(
-  walletClient: ConnectedWalletClient,
-  plan: ExecutionPlan,
-  options: ResolvedOptions,
-): ResultAsync<void, SendWithError> {
-  const resume = validateResumeState(plan, options.resume);
-  if (resume.isErr()) return errAsync(resume.error);
-
-  const verification = async (): Promise<Result<void, SendWithError>> => {
-    // oxlint-disable no-await-in-loop -- Validate the confirmed prefix in deterministic order.
-    for (const transaction of resume.value) {
-      const step = plan.steps[transaction.stepIndex]!;
-      const context: SingleTransactionContext = {
-        planId: plan.id,
-        stepIndex: transaction.stepIndex,
-        confirmations: options.confirmations,
-        completed: resume.value.slice(0, transaction.stepIndex),
-        notifySubmitted: async () => undefined,
-        failure: (stage, hash) => ({
-          planId: plan.id,
-          stepId: step.id,
-          stepIndex: transaction.stepIndex,
-          operation: step.operation,
-          stage,
-          ...(hash === undefined ? {} : { hash }),
-          completed: resume.value.slice(0, transaction.stepIndex).map(toCompletedExecutionStep),
-        }),
-      };
-      const receipt = await ResultAsync.fromPromise(
-        getTransactionReceipt(walletClient, { hash: transaction.hash }),
-        (cause) => ConfirmationError.from(cause, context.failure('confirmation', transaction.hash)),
-      );
-      if (receipt.isErr()) return err(receipt.error);
-      if (
-        receipt.value.status !== 'success' ||
-        receipt.value.transactionHash.toLowerCase() !== transaction.hash.toLowerCase()
-      ) {
-        return err(
-          new ConfirmationError(
-            `Resume proof for step ${step.id} is not a successful matching receipt`,
-            context.failure('confirmation', transaction.hash),
-          ),
-        );
-      }
-    }
-    // oxlint-enable no-await-in-loop
-    return ok(undefined);
-  };
-
-  return new ResultAsync(verification());
-}
-
 function executePlan(
   walletClient: WalletClient,
   plan: ExecutionPlan,
@@ -295,22 +241,22 @@ function executePlan(
   const capability = preflightExecutorCapabilities(binding.value, VIEM_EXECUTOR_CAPABILITIES);
   if (capability.isErr()) return errAsync(capability.error);
 
-  return verifyResumeReceipts(walletClient, binding.value, resolvedOptions.value).andThen(() => {
-    const executor: SingleTxExecutor = (transaction, context) =>
-      sendSingleTransaction(
-        walletClient,
-        binding.value,
-        transaction,
-        context,
-        resolvedOptions.value,
-      );
-    return runExecutionPlan(
-      binding.value,
-      executor,
-      VIEM_EXECUTOR_CAPABILITIES,
-      resolvedOptions.value,
-    );
-  });
+  return verifyViemResume(walletClient, binding.value, resolvedOptions.value.resume).andThen(
+    (resume) => {
+      const executor: SingleTxExecutor = (transaction, context) =>
+        sendSingleTransaction(
+          walletClient,
+          binding.value,
+          transaction,
+          context,
+          resolvedOptions.value,
+        );
+      return runExecutionPlan(binding.value, executor, VIEM_EXECUTOR_CAPABILITIES, {
+        ...resolvedOptions.value,
+        resume,
+      });
+    },
+  );
 }
 
 export function sendWith(

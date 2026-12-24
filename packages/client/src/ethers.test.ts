@@ -1,10 +1,19 @@
-import { makeError, type Signer, type TransactionReceipt, type TransactionResponse } from 'ethers';
+import {
+  BrowserProvider,
+  FallbackProvider,
+  makeError,
+  type Signer,
+  type TransactionReceipt,
+  type TransactionResponse,
+} from 'ethers';
 import { type Mock, vi } from 'vitest';
 
 import { sendWith } from './ethers.js';
 import {
   defineAdapterContract,
   mockFn,
+  mockResumeRpc,
+  singleTransactionResultForPlan,
   type AdapterContractFactory,
   type AdapterFault,
 } from './lib/_testing.js';
@@ -25,7 +34,7 @@ function hash(index: number): `0x${string}` {
 type EthersHarnessState = {
   readonly getAddress: Mock;
   readonly getNetwork: Mock;
-  readonly getTransactionReceipt: Mock;
+  readonly rpc: ReturnType<typeof mockResumeRpc>;
   readonly estimateGas: Mock;
   readonly sendTransaction: Mock;
   readonly wait: Mock;
@@ -35,10 +44,8 @@ type EthersHarnessState = {
 function makeHarness(account: `0x${string}` = ACCOUNT, chainId = 8453): EthersHarnessState {
   const getAddress = mockFn(async () => account);
   const getNetwork = mockFn(async () => ({ chainId: BigInt(chainId) }));
-  const getTransactionReceipt = mockFn(async (transactionHash: string) => ({
-    hash: transactionHash,
-    status: 1,
-  }));
+  const rpc = mockResumeRpc();
+  const send = (method: string, params: [string]) => rpc.request({ method, params });
   const estimateGas = mockFn(async () => 100n);
   const wait = mockFn(async (_confirmations?: number, _timeout?: number) => ({
     hash: hash(1),
@@ -49,7 +56,7 @@ function makeHarness(account: `0x${string}` = ACCOUNT, chainId = 8453): EthersHa
   }));
   const sendTransaction = mockFn(async () => ({ hash: hash(1), wait }));
   const signer = {
-    provider: { getNetwork, getTransactionReceipt },
+    provider: { getNetwork, send },
     getAddress,
     estimateGas,
     sendTransaction,
@@ -57,7 +64,7 @@ function makeHarness(account: `0x${string}` = ACCOUNT, chainId = 8453): EthersHa
   return {
     getAddress,
     getNetwork,
-    getTransactionReceipt,
+    rpc,
     estimateGas,
     sendTransaction,
     wait,
@@ -131,7 +138,9 @@ const factory: AdapterContractFactory = (configuration = {}) => {
   });
   return {
     broadcast: state.sendTransaction,
-    resumeReceiptLookup: state.getTransactionReceipt,
+    estimateGas: state.estimateGas,
+    resumeTransaction: state.rpc.transaction,
+    resumeReceiptLookup: state.rpc.receipt,
     performs: { estimate: true },
     revertSurfacesAt: 'confirmation',
     // An ethers revert is reported at the confirmation stage, so the provable
@@ -139,12 +148,7 @@ const factory: AdapterContractFactory = (configuration = {}) => {
     provableFailure: { stage: 'send', kind: 'cancel' },
     fail(fault, step = 1) {
       faults = [...faults, { fault, step }];
-      if (fault.stage === 'resume-receipt') {
-        state.getTransactionReceipt.mockImplementation(async (transactionHash: string) => {
-          if (fault.kind === 'unavailable') return null;
-          return { hash: transactionHash, status: 0 };
-        });
-      }
+      if (fault.stage === 'resume-receipt') state.rpc.fail(fault);
     },
     execute(valuePlan, form, confirmations, extra) {
       const options = { ...(confirmations === undefined ? {} : { confirmations }), ...extra };
@@ -185,6 +189,91 @@ function twoStepPlan() {
   if (valuePlan.isErr()) throw valuePlan.error;
   return valuePlan.value;
 }
+
+describe('ethers JSON-RPC resume', () => {
+  it('needs no raw provider reads for an empty prefix', async () => {
+    const plan = singlePlan();
+    const state = makeHarness();
+    const signer = {
+      ...state.signer,
+      provider: { getNetwork: state.getNetwork },
+    } as unknown as Signer;
+    const result = await sendWith(signer, plan, { resume: { planId: plan.id, confirmed: [] } });
+    expect(result.isOk()).toBe(true);
+    expect(state.sendTransaction).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['valid', '0x0', '0x1', false],
+    ['whitespace value', ' ', '0x1', false],
+    ['decimal status', '0x0', '1', false],
+    ['fallback with whitespace value', ' ', '0x1', true],
+    ['fallback with decimal status', '0x0', '1', true],
+    ['fallback without raw evidence', '0x0', '0x1', true],
+  ] as const)(
+    'checks raw fields before provider conversion (%s)',
+    async (kind, value, status, fallback) => {
+      const plan = kind === 'valid' ? singlePlan() : twoStepPlan();
+      const { transactions: confirmed } = singleTransactionResultForPlan(plan, hash(1));
+      const mined = {
+        from: ACCOUNT,
+        to: TARGET,
+        blockHash: hash(10),
+        blockNumber: '0x7b',
+        transactionIndex: '0x0',
+        type: '0x2',
+      };
+      const backend = new BrowserProvider({
+        async request({ method }) {
+          if (method === 'eth_chainId') return '0x2105';
+          if (method === 'eth_blockNumber') return '0x7c';
+          if (method === 'eth_getTransactionByHash') {
+            return {
+              ...mined,
+              hash: hash(1),
+              value,
+              input: '0x1234',
+              nonce: '0x7',
+              chainId: '0x2105',
+              gas: '0x5208',
+              gasPrice: '0x1',
+              v: '0x0',
+              r: '0x1',
+              s: '0x1',
+            };
+          }
+          if (method === 'eth_getTransactionReceipt') {
+            return {
+              ...mined,
+              transactionHash: hash(1),
+              status,
+              logs: [],
+              gasUsed: '0x5208',
+              cumulativeGasUsed: '0x5208',
+              effectiveGasPrice: '0x1',
+            };
+          }
+          throw new Error('unexpected RPC');
+        },
+      });
+      const state = makeHarness();
+      const provider = fallback ? new FallbackProvider([backend]) : backend;
+      const signer = { ...state.signer, provider } as Signer;
+      try {
+        const result = await sendWith(signer, plan, { resume: { planId: plan.id, confirmed } });
+        if (kind === 'valid') {
+          expect(result.isOk() && result.value.txHash).toBe(hash(1));
+        } else {
+          expect(result.isErr() && result.error).toBeInstanceOf(ConfirmationError);
+        }
+        expect(state.estimateGas).not.toHaveBeenCalled();
+        expect(state.sendTransaction).not.toHaveBeenCalled();
+      } finally {
+        provider.destroy();
+      }
+    },
+  );
+});
 
 describe('ethers stage behavior', () => {
   afterEach(() => vi.useRealTimers());
